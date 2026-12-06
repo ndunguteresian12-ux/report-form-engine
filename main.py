@@ -5925,6 +5925,7 @@ def print_merit_list(school_id: int, grade_name: str, education_level: str, requ
 
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s;", (education_level,))
             subjects = sort_subjects_for_display(cur.fetchall(), education_level)
+            subjects, senior_own_subjects = restrict_senior_subjects(cur, school_id, education_level, grade_name, stream or None, subjects)
 
             score_map = {}
             if students:
@@ -6008,7 +6009,13 @@ def print_merit_list(school_id: int, grade_name: str, education_level: str, requ
         total_points = 0
         subjects_entered = 0
         subject_cells = {}
+        # Senior School: average over THIS learner's own combination only.
+        own_ids = senior_own_subjects.get(s.get('stream')) if senior_own_subjects else None
+        learner_total = len(own_ids) if own_ids else total_subjects
         for sub in subjects:
+            if own_ids and sub['id'] not in own_ids:
+                subject_cells[sub['id']] = None   # not one of this learner's subjects
+                continue
             score = s_scores.get(sub['id'])
             if score is None:
                 subject_cells[sub['id']] = None
@@ -6036,8 +6043,8 @@ def print_merit_list(school_id: int, grade_name: str, education_level: str, requ
             # computed over a smaller subject count than everyone else's,
             # which would make two students with the same total_marks but a
             # different number of entered subjects show different averages.
-            avg_marks = (total_marks / total_subjects) if total_subjects else 0.0
-            avg_points = (total_points / total_subjects) if total_subjects else 0.0
+            avg_marks = (total_marks / learner_total) if learner_total else 0.0
+            avg_points = (total_points / learner_total) if learner_total else 0.0
         overall_metrics = evaluate_performance_metrics(avg_marks, bands=grading_bands)
         overall_level = overall_metrics['desc']
         overall_pld = overall_metrics['pld']
@@ -6352,6 +6359,7 @@ def print_top10_per_stream(school_id: int, grade_name: str, education_level: str
 
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s;", (education_level,))
             subjects = cur.fetchall()
+            subjects, senior_own_subjects = restrict_senior_subjects(cur, school_id, education_level, grade_name, None if whole_grade else stream, subjects)
 
             score_map = {}
             if students:
@@ -6368,7 +6376,11 @@ def print_top10_per_stream(school_id: int, grade_name: str, education_level: str
     for s in students:
         s_scores = score_map.get(s['id'], {})
         total_marks, total_points, subjects_entered = 0.0, 0, 0
+        own_ids = senior_own_subjects.get(s.get('stream')) if senior_own_subjects else None
+        learner_total = len(own_ids) if own_ids else len(subjects)
         for sub in subjects:
+            if own_ids and sub['id'] not in own_ids:
+                continue
             score = s_scores.get(sub['id'])
             if score is not None:
                 total_marks += score
@@ -6376,8 +6388,8 @@ def print_top10_per_stream(school_id: int, grade_name: str, education_level: str
                 subjects_entered += 1
         # Divided by the full subject count for this level, matching the
         # merit list's own methodology — see its comment for the reasoning.
-        avg_marks = (total_marks / len(subjects)) if subjects else 0.0
-        avg_points = (total_points / len(subjects)) if subjects else 0.0
+        avg_marks = (total_marks / learner_total) if learner_total else 0.0
+        avg_points = (total_points / learner_total) if learner_total else 0.0
         overall_metrics = evaluate_performance_metrics(avg_marks, bands=grading_bands)
         computed.append({
             'student': s, 'total_marks': total_marks,
@@ -6486,6 +6498,7 @@ def print_top_student_per_subject(school_id: int, grade_name: str, education_lev
 
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s;", (education_level,))
             subjects = sort_subjects_for_display(cur.fetchall(), education_level)
+            subjects, _senior_own = restrict_senior_subjects(cur, school_id, education_level, grade_name, stream, subjects)
 
             # A restricted staff member only sees the top-per-subject
             # tables for subjects they personally teach for this class.
@@ -6621,6 +6634,7 @@ def print_grade_distribution(school_id: int, grade_name: str, education_level: s
 
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s;", (education_level,))
             subjects = sort_subjects_for_display(cur.fetchall(), education_level)
+            subjects, _senior_own = restrict_senior_subjects(cur, school_id, education_level, grade_name, None, subjects)
 
             cur.execute("""
                 SELECT sc.learning_area_id, sc.raw_score, s.stream
@@ -6981,6 +6995,7 @@ def print_subject_analysis(school_id: int, grade_name: str, education_level: str
 
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (education_level,))
             subjects = cur.fetchall()
+            subjects, _senior_own = restrict_senior_subjects(cur, school_id, education_level, grade_name, stream, subjects)
 
             # A restricted staff member only sees analysis for subjects
             # they personally teach for this class — matching the same
@@ -7134,6 +7149,16 @@ def add_student_view(school_id: int, request: Request):
                 cur.execute("SELECT DISTINCT stream FROM combination_subjects WHERE school_id = %s ORDER BY stream ASC;", (school_id,))
                 senior_combination_names = [r['stream'] for r in cur.fetchall()]
 
+            # Senior School: the combinations actually defined for each
+            # Senior grade, so the form can offer a dropdown instead of a
+            # free-typed stream that might not match any of them.
+            is_senior_school = "Senior School" in allowed_levels
+            combo_by_class = {}
+            if is_senior_school:
+                from senior_school_routes import get_senior_combination_options
+                _combo_opts = get_senior_combination_options(cur, school_id)
+                combo_by_class = {str(c['id']): _combo_opts.get(c['grade_name'], []) for c in [c for c in all_classes if c['education_level'] == 'Senior School']}
+
             # A class (homeroom) teacher can register students into their
             # own class(es) — e.g. ECDE learners registered by their PP1/
             # PP2 teacher — but only those classes, not the whole school.
@@ -7196,6 +7221,14 @@ def add_student_view(school_id: int, request: Request):
         })();
         </script>""" if is_ecde_single_stream else "")
     )
+
+    if is_senior_school:
+        # A Senior School learner is registered into a subject combination
+        # chosen from the real list (never free-typed), whatever the
+        # school's single-stream setting says — a combination IS their stream.
+        from senior_school_routes import senior_combination_field_html
+        stream_field_html = senior_combination_field_html(
+            combo_by_class, "", school_id, bool(viewer and viewer.get('role') in MARKS_ADMIN_ROLES))
 
     class_options_html = "".join(
         f"<option value='{c['id']}'>{esc(c['grade_name'])} ({esc(c['education_level'])})</option>"
@@ -7532,6 +7565,10 @@ def educators_bulk_entry_grid(
             # Fetch relevant subjects matched by the educational segment level
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (education_level,))
             subjects = cur.fetchall()
+            # Senior School: offer only this combination's examinable subjects
+            # (no more 'Physics' marks for a History combination, and nothing
+            # to enter for subjects that are never examined).
+            subjects, _senior_own = restrict_senior_subjects(cur, school_id, education_level, grade_name, stream, subjects)
 
             # A class (homeroom) teacher gets every subject for their own
             # class (get_teacher_learning_area_ids returns None for them,
@@ -7839,6 +7876,63 @@ def educators_bulk_entry_grid(
     </body>
     </html>
     """
+
+
+# === SENIOR REPORT SUBJECTS BEGIN ===
+# In Senior School every combination (stream) takes its OWN subjects — a
+# learner doing Physics is not doing History. Reports used to take every
+# Senior School subject in the system for every learner, which printed dozens
+# of "0%" rows and divided averages by the wrong number. These helpers narrow
+# the subject list to what the class actually takes. Every other education
+# level skips straight through unchanged.
+#
+# Taught to all Senior School learners but NOT examined (Ministry of Education
+# circular, 8 Aug 2025): they stay on timetables, but are kept off report
+# forms, rankings and averages, and aren't offered in marks entry.
+NON_EXAMINABLE_SENIOR_SUBJECTS = {
+    'Physical Education',
+    'ICT Skills',
+    'Pastoral/Religious Programme of Instruction',
+}
+
+
+def restrict_senior_subjects(cur, school_id, education_level, grade_name, stream, subjects, include_non_examinable=False):
+    """Returns (subjects, own_ids_by_stream).
+
+    Not Senior School        -> (subjects, {})   exactly as before.
+    Senior, stream given     -> that combination's subjects.
+    Senior, stream None      -> every combination in the grade (whole-grade
+                                reports); own_ids_by_stream lets the caller
+                                average each learner over THEIR OWN subjects.
+    Senior, nothing defined  -> old behaviour (all Senior subjects), just
+                                without the non-examinable ones, so schools
+                                that never set up combinations aren't broken."""
+    if education_level != 'Senior School':
+        return subjects, {}
+    sql = """SELECT cs.stream, la.id, la.name FROM combination_subjects cs
+             JOIN learning_areas la ON la.id = cs.learning_area_id
+             WHERE cs.school_id = %s AND cs.grade_name = %s"""
+    params = [school_id, grade_name]
+    if stream:
+        sql += " AND cs.stream = %s"
+        params.append(stream)
+    cur.execute(sql, tuple(params))
+    rows = cur.fetchall()
+    if rows and not isinstance(rows[0], dict):
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, r)) for r in rows]
+    by_stream = {}
+    for r in rows:
+        if not include_non_examinable and r['name'] in NON_EXAMINABLE_SENIOR_SUBJECTS:
+            continue
+        by_stream.setdefault(r['stream'], set()).add(r['id'])
+    if by_stream:
+        keep = set().union(*by_stream.values())
+        return [s for s in subjects if s['id'] in keep], by_stream
+    if include_non_examinable:
+        return subjects, {}
+    return [s for s in subjects if s['name'] not in NON_EXAMINABLE_SENIOR_SUBJECTS], {}
+# === SENIOR REPORT SUBJECTS END ===
 
 
 # === MARKS TOOLS BEGIN ===
@@ -8324,6 +8418,11 @@ def output_batch_class_report_forms(school_id: int, request: Request, grade_name
             # untouched by this.
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (education_level,))
             subjects = cur.fetchall()
+            # Senior School: only the subjects this combination takes, and
+            # never the non-examinable ones (PE, ICT Skills, Pastoral/Religious
+            # Programme). Their average is over their own subjects, so it no
+            # longer gets divided by every Senior School subject in the system.
+            subjects, _senior_own = restrict_senior_subjects(cur, school_id, education_level, grade_name, stream, subjects)
             if is_custom_cycle_mode:
                 cur.execute("""
                     SELECT DISTINCT learning_area_id FROM student_scores
@@ -8937,7 +9036,7 @@ def school_settings_page(school_id: int, request: Request):
         _auth_note = (f'<p class="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 mb-3">✅ A super admin has authorised one more advance for your school (valid until {advance_status["authorised_until"].strftime("%d %b %Y")}).</p>'
                       if advance_status["locked"] and advance_status["authorised"] else "")
         advance_block_html = f'''{_auth_note}<form action="/api/v1/school/promote-classes/{school_id}" method="post"
-                      onsubmit="if (!confirm('CRITICAL WARNING: Advance ALL classes up one grade level?\\n\\n- Every learner moves up one grade, keeping all their records and fee balances.\\n- Grade 9 moves into Graduated status (still viewable, including finances).\\n- This can only be done ONCE a year.')) return false; this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Advancing… please wait'; return true;">
+                      onsubmit="if (!confirm('CRITICAL WARNING: Advance ALL classes up one grade level?\\n\\n- Every learner moves up one grade, keeping all their records and fee balances.\\n- The final grade (Grade 9, or Grade 12 in a Senior School) moves into Graduated status (still viewable, including finances).\\n- This can only be done ONCE a year.')) return false; this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Advancing… please wait'; return true;">
                     <button type="submit" class="w-full bg-amber-50 border border-amber-200/80 text-amber-700 text-xs py-2.5 rounded-xl font-semibold hover:bg-amber-100/70 transition cursor-pointer">
                         🔄 Advance All Classes 1 Year
                     </button>
@@ -9085,7 +9184,7 @@ def school_settings_page(school_id: int, request: Request):
 
             <div class="bg-white rounded-2xl border border-amber-200/80 shadow-xs p-6">
                 <h2 class="text-sm font-black text-amber-700 mb-1">🔄 Advance All Classes</h2>
-                <p class="text-xs text-slate-400 mb-3">Promotes every active student up one grade level. Grade 9 cohorts move into Graduated status — their records and fee balances stay accessible to admins. Classes can only be advanced once a year. This also automatically carries forward every student's fee balance from the current term into the next, before anyone's class changes.</p>
+                <p class="text-xs text-slate-400 mb-3">Promotes every active student up one grade level. The final grade (Grade 9, or Grade 12 in a Senior School) moves into Graduated status — their records and fee balances stay accessible to admins. Classes can only be advanced once a year. This also automatically carries forward every student's fee balance from the current term into the next, before anyone's class changes.</p>
                 {advance_block_html}
                 <p class="text-[10px] text-slate-400 mt-2">Note: this does NOT include PP1/PP2 (ECDE) learners — promote them separately below, since moving into Grade 1 needs a stream picked for each learner.</p>
             </div>
@@ -9451,20 +9550,23 @@ def backend_add_student(
             # The `students` table requires education_level (NOT NULL); derive
             # it from the chosen class rather than leaving it unset, which
             # would otherwise raise an unhandled NOT NULL violation.
-            cur.execute("SELECT education_level FROM classes WHERE id = %s;", (class_id,))
+            cur.execute("SELECT education_level, grade_name FROM classes WHERE id = %s;", (class_id,))
             class_row = cur.fetchone()
             if not class_row:
                 raise HTTPException(status_code=400, detail="The selected grade/class does not exist.")
             education_level = class_row[0]
+            class_grade_name = class_row[1]
 
             # Senior School's "stream" is a subject combination name — see
             # backend_edit_student's own comment on this exact same fix
             # for the full reasoning. Preserved exactly as typed here;
             # every other level keeps the existing letter-stream cleanup.
             if education_level == "Senior School":
-                processed_stream = stream.strip() if stream else "SINGLE STREAM"
-                if not processed_stream:
-                    processed_stream = "SINGLE STREAM"
+                # Must be a combination that really exists for this grade
+                # (matched case-insensitively, stored under its exact name);
+                # blank means 'not assigned yet' and can be set later.
+                from senior_school_routes import resolve_senior_stream_for_save
+                processed_stream = resolve_senior_stream_for_save(cur, school_id, class_grade_name, stream)
             else:
                 raw_stream = stream.strip().upper() if stream else ""
                 if not raw_stream:
@@ -9654,7 +9756,7 @@ def edit_student_view(school_id: int, student_id: int, request: Request):
                 raise HTTPException(status_code=404, detail="Student not found.")
 
             allowed_levels = get_education_levels_for_school(cur, school_id)
-            cur.execute("SELECT id, grade_name FROM classes WHERE education_level = ANY(%s) ORDER BY id ASC;", (allowed_levels,))
+            cur.execute("SELECT id, grade_name, education_level FROM classes WHERE education_level = ANY(%s) ORDER BY id ASC;", (allowed_levels,))
             classes = cur.fetchall()
 
             cur.execute("SELECT is_single_stream, is_ecde_single_stream FROM school_settings WHERE school_id = %s;", (school_id,))
@@ -9666,6 +9768,16 @@ def edit_student_view(school_id: int, student_id: int, request: Request):
             if "Senior School" in allowed_levels:
                 cur.execute("SELECT DISTINCT stream FROM combination_subjects WHERE school_id = %s ORDER BY stream ASC;", (school_id,))
                 senior_combination_names = [r['stream'] for r in cur.fetchall()]
+
+            # Senior School: the combinations actually defined for each
+            # Senior grade, so the form can offer a dropdown instead of a
+            # free-typed stream that might not match any of them.
+            is_senior_school = "Senior School" in allowed_levels
+            combo_by_class = {}
+            if is_senior_school:
+                from senior_school_routes import get_senior_combination_options
+                _combo_opts = get_senior_combination_options(cur, school_id)
+                combo_by_class = {str(c['id']): _combo_opts.get(c['grade_name'], []) for c in [c for c in classes if c['education_level'] == 'Senior School']}
 
     grade_options = "".join(
         f"<option value='{c['id']}' {'selected' if c['id'] == student['class_id'] else ''}>{esc(c['grade_name'])}</option>"
@@ -9707,6 +9819,12 @@ def edit_student_view(school_id: int, student_id: int, request: Request):
         })();
         </script>""" if is_ecde_single_stream else "")
     )
+
+    if is_senior_school:
+        from senior_school_routes import senior_combination_field_html
+        _viewer = get_current_session_user(request)
+        stream_field_html = senior_combination_field_html(
+            combo_by_class, student['stream'] or "", school_id, bool(_viewer and _viewer.get('role') in MARKS_ADMIN_ROLES))
 
     return f"""
     <!DOCTYPE html>
@@ -9771,15 +9889,17 @@ def backend_edit_student(
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM students WHERE id = %s AND school_id = %s;", (student_id, school_id))
-            if not cur.fetchone():
+            cur.execute("SELECT id, stream, class_id FROM students WHERE id = %s AND school_id = %s;", (student_id, school_id))
+            existing = cur.fetchone()
+            if not existing:
                 raise HTTPException(status_code=404, detail="Student not found.")
 
-            cur.execute("SELECT education_level FROM classes WHERE id = %s;", (class_id,))
+            cur.execute("SELECT education_level, grade_name FROM classes WHERE id = %s;", (class_id,))
             class_row = cur.fetchone()
             if not class_row:
                 raise HTTPException(status_code=400, detail="The selected grade/class does not exist.")
             education_level = class_row[0]
+            class_grade_name = class_row[1]
 
             # Senior School's "stream" is a subject combination name (e.g.
             # "STEM - Medicine Track"), not a letter like "N" — the
@@ -9793,9 +9913,17 @@ def backend_edit_student(
             # Preserved exactly as typed for Senior School; every other
             # level keeps its existing behavior unchanged.
             if education_level == "Senior School":
-                processed_stream = stream.strip() if stream else "SINGLE STREAM"
-                if not processed_stream:
-                    processed_stream = "SINGLE STREAM"
+                if stream is None:
+                    # The stream field wasn't on the form (this used to reset
+                    # the learner to 'SINGLE STREAM' on ANY edit, wiping their
+                    # combination while only fixing, say, a spelling). Leave it
+                    # exactly as it is.
+                    processed_stream = existing[1] or "SINGLE STREAM"
+                else:
+                    from senior_school_routes import resolve_senior_stream_for_save
+                    processed_stream = resolve_senior_stream_for_save(
+                        cur, school_id, class_grade_name, stream,
+                        unchanged_ok=(stream.strip() == (existing[1] or "").strip() and class_id == existing[2]))
             else:
                 raw_stream = stream.strip().upper() if stream else ""
                 if not raw_stream:
@@ -9814,6 +9942,9 @@ def backend_edit_student(
                 """, (first_name, middle_name, last_name, admission_number, class_id, processed_stream, education_level, student_id, school_id))
                 conn.commit()
                 log_audit_action(cur, request, school_id, "student_edited", f"Edited {first_name} {last_name} (Adm #{admission_number})")
+                if education_level == "Senior School" and (existing[1] or "SINGLE STREAM") != processed_stream:
+                    log_audit_action(cur, request, school_id, "student_combination_changed",
+                                     f"{first_name} {last_name} (Adm #{admission_number}): {existing[1] or 'unassigned'} -> {processed_stream}")
                 conn.commit()
             except psycopg2.errors.UniqueViolation:
                 conn.rollback()
@@ -10787,15 +10918,37 @@ def _advance_locked_page(school_id: int, status: dict) -> HTMLResponse:
     """, status_code=409)
 
 
+def _nothing_to_advance_page(school_id: int) -> HTMLResponse:
+    return HTMLResponse(f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Nothing to advance</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <body class="bg-[#F7F9F8] min-h-screen p-4 sm:p-8">
+        <div class="max-w-md mx-auto bg-white rounded-2xl border shadow-xs p-6 space-y-3">
+            <h1 class="text-lg font-black text-slate-800">No learners to advance</h1>
+            <p class="text-sm text-slate-600">There are no active learners in Grades 1–9 or Grades 10–12 at your school, so nothing was changed. Your yearly advance has <b>not</b> been used.</p>
+            <a href="/admin/school-settings/{school_id}" class="block text-center bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl">← Back to School Settings</a>
+        </div>
+    </body>
+    </html>
+    """, status_code=409)
+
+
 @app.post("/api/v1/school/promote-classes/{school_id}")
 def promote_school_classes(school_id: int, request: Request):
     auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
-    # Map current class_id to the next consecutive class_id
-    # 1: Grade 1 -> 2: Grade 2, ..., 8: Grade 8 -> 9: Grade 9
-    promotion_map = {1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8, 8: 9}
+    # Map current class_id to the next class_id. Class ids 1-9 are Grades 1-9
+    # and 12-14 are Senior School Grades 10-12 (PP1/PP2 are ids 10-11 and are
+    # promoted by their own buttons). The FINAL grade of each school type
+    # graduates: Grade 9 (end of Junior School, a comprehensive school) and
+    # Grade 12 (end of Senior School). A comprehensive school has nobody in
+    # 12-14 and a Senior School has nobody in 1-9, so one map serves both.
+    promotion_map = {1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8, 8: 9, 12: 13, 13: 14}
+    FINAL_GRADE_CLASS_IDS = (9, 14)
+    ADVANCEABLE_CLASS_IDS = sorted(set(promotion_map) | set(promotion_map.values()))
     audit_lines = []
 
     with get_db_connection() as conn:
@@ -10845,10 +10998,16 @@ def promote_school_classes(school_id: int, request: Request):
                 # this exact run later (see undo_last_promotion).
                 cur.execute("""
                     SELECT id, class_id, status FROM students
-                    WHERE school_id = %s AND class_id BETWEEN 1 AND 9
+                    WHERE school_id = %s AND class_id = ANY(%s)
                       AND (status IS NULL OR status != 'GRADUATED');
-                """, (school_id,))
+                """, (school_id, ADVANCEABLE_CLASS_IDS))
                 affected_students = cur.fetchall()
+                if not affected_students:
+                    # Nobody to move: undo the term roll / carry-forward done
+                    # above and do NOT record an advance (which would lock
+                    # the school for the year for nothing).
+                    conn.rollback()
+                    return _nothing_to_advance_page(school_id)
 
                 performed_by = request.cookies.get("session_user_id")
                 cur.execute("""
@@ -10858,7 +11017,7 @@ def promote_school_classes(school_id: int, request: Request):
                 history_id = cur.fetchone()[0]
 
                 for student_id, current_class_id, current_status in affected_students:
-                    if current_class_id == 9:
+                    if current_class_id in FINAL_GRADE_CLASS_IDS:
                         new_class_id, new_status = None, 'GRADUATED'
                     else:
                         new_class_id, new_status = promotion_map.get(current_class_id), current_status
@@ -10867,13 +11026,14 @@ def promote_school_classes(school_id: int, request: Request):
                         VALUES (%s, %s, %s, %s, %s, %s);
                     """, (history_id, student_id, current_class_id, current_status, new_class_id, new_status))
 
-                # Step 1: Grade 9 leaves the active pool as GRADUATED. Their
-                # records, marks and fee history all stay on file, tied to
-                # the same student id.
+                # Step 1: the final grade (Grade 9, or Grade 12 in a Senior
+                # School) leaves the active pool as GRADUATED. Their records,
+                # marks and fee history all stay on file, tied to the same
+                # student id.
                 cur.execute("""
                     UPDATE students SET class_id = NULL, status = 'GRADUATED'
-                    WHERE school_id = %s AND class_id = 9 AND (status IS NULL OR status != 'GRADUATED');
-                """, (school_id,))
+                    WHERE school_id = %s AND class_id = ANY(%s) AND (status IS NULL OR status != 'GRADUATED');
+                """, (school_id, list(FINAL_GRADE_CLASS_IDS)))
 
                 # Step 2: everyone else moves up one grade, top down so no
                 # learner can be moved twice.
@@ -10882,6 +11042,17 @@ def promote_school_classes(school_id: int, request: Request):
                         UPDATE students SET class_id = %s
                         WHERE school_id = %s AND class_id = %s AND (status IS NULL OR status != 'GRADUATED');
                     """, (next_class, school_id, current_class))
+
+                # Senior School learners keep the same combination (stream) from
+                # Grade 10 to 12 — fill in the next grade's subject list if
+                # the school never defined it, so nobody lands on 'no subjects'.
+                try:
+                    from senior_school_routes import carry_combinations_forward
+                    combos_added = carry_combinations_forward(cur, school_id)
+                    if combos_added:
+                        audit_lines.append(("combinations_carried_forward", f"{combos_added} subject row(s) copied to the next grade's combinations"))
+                except ImportError:
+                    pass
 
                 # Any super admin authorisation is single-use: spent now.
                 cur.execute("UPDATE school_settings SET advance_authorised_at = NULL, advance_authorised_by_user_id = NULL WHERE school_id = %s;", (school_id,))

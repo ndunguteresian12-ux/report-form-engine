@@ -39,6 +39,7 @@ ADVISORY ONLY (they flag, never block or change what a school has already
 set up), so live schools' existing combinations keep working untouched.
 """
 
+import json
 import urllib.parse
 import csv
 import io
@@ -245,6 +246,349 @@ def carry_combinations_forward(cur, school_id):
     return added
 
 
+SENIOR_GRADES = ["Grade 10", "Grade 11", "Grade 12"]
+
+
+# ---------------------------------------------------------------------
+# Linking learners to their subject combination.
+#
+# A Senior School learner's `stream` IS their combination name — the
+# timetable, teacher assignments and report forms all find their subjects
+# through it. It used to be free-typed at registration, so a typo or a
+# differently-cased name silently left a learner linked to nothing. These
+# helpers let registration, editing and the "assign a whole class" page
+# pick from the combinations that actually exist, and make the server
+# refuse anything else. No schema change: the stream column stays the link.
+# ---------------------------------------------------------------------
+def _dict_rows(cur):
+    rows = cur.fetchall()
+    if rows and not isinstance(rows[0], dict):
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, r)) for r in rows]
+    return rows
+
+
+def get_senior_combination_options(cur, school_id):
+    """{grade_name: [{'name': combination, 'subjects': 'English, ...'}]} for
+    every combination this school has defined."""
+    cur.execute("""
+        SELECT cs.grade_name, cs.stream, la.name AS subject_name
+        FROM combination_subjects cs JOIN learning_areas la ON la.id = cs.learning_area_id
+        WHERE cs.school_id = %s
+        ORDER BY cs.grade_name, cs.stream, cs.is_compulsory DESC, la.name;
+    """, (school_id,))
+    grouped = {}
+    for r in _dict_rows(cur):
+        grouped.setdefault(r['grade_name'], {}).setdefault(r['stream'], []).append(r['subject_name'])
+    return {g: [{"name": n, "subjects": ", ".join(subs)} for n, subs in sorted(c.items())] for g, c in grouped.items()}
+
+
+def resolve_senior_combination(options_for_grade, typed):
+    """Case-insensitive match against the combinations defined for the
+    grade. Returns the exact stored name, or None if there's no such one."""
+    wanted = (typed or "").strip().casefold()
+    for o in options_for_grade or []:
+        if o['name'].strip().casefold() == wanted:
+            return o['name']
+    return None
+
+
+def resolve_senior_stream_for_save(cur, school_id, grade_name, typed, unchanged_ok=False):
+    """The stream value to store for a Senior School learner.
+    Blank / 'SINGLE STREAM' means 'not assigned yet' (the existing
+    convention). Anything else must be a combination defined for that grade
+    — matched case-insensitively and stored under its exact defined name.
+    `unchanged_ok` lets an edit keep a learner's legacy value as-is when
+    they aren't changing their combination or grade (so fixing a spelling
+    in their name never fails because of an old stream value)."""
+    typed = (typed or "").strip()
+    if not typed or typed.upper() == "SINGLE STREAM":
+        return "SINGLE STREAM"
+    options = get_senior_combination_options(cur, school_id).get(grade_name, [])
+    canonical = resolve_senior_combination(options, typed)
+    if canonical:
+        return canonical
+    if unchanged_ok:
+        return typed
+    names = ", ".join(o['name'] for o in options) or "none defined yet"
+    raise HTTPException(status_code=400, detail=(
+        f"'{typed}' isn't a subject combination defined for {grade_name}. "
+        f"Choose one from the list ({names}), or leave it unassigned and set it later."))
+
+
+def senior_combination_field_html(combo_by_class, current_stream, school_id, show_assign_link):
+    """The Subject Combination picker for the registration / edit forms.
+    `combo_by_class` is {class_id: [{'name','subjects'}]}; the list shown
+    follows whichever grade is selected on the form."""
+    data = json.dumps(combo_by_class).replace("</", "<\\/")
+    current = json.dumps(current_stream or "").replace("</", "<\\/")
+    link = (f"<a href='/admin/senior/assign-combinations/{school_id}' class='text-indigo-700 font-bold hover:underline'>Assign a whole class at once →</a>"
+            if show_assign_link else "")
+    return f"""
+    <div id="comboWrapper" class="sm:col-span-2">
+        <label class="text-xs font-bold text-slate-600">Subject Combination</label>
+        <select name="stream" id="comboSelect" class="w-full border p-2.5 rounded mt-1 bg-white text-sm font-medium text-slate-800"></select>
+        <p id="comboSubjects" class="text-[11px] text-slate-600 mt-1.5"></p>
+        <p class="text-[10px] text-slate-400 mt-1">This decides the learner's timetable and which subjects print on their report. You can change it later by editing the learner. {link}</p>
+    </div>
+    <script>
+    (function() {{
+        var COMBOS = {data};
+        var CURRENT = {current};
+        var classSelect = document.getElementById('classSelect');
+        var sel = document.getElementById('comboSelect');
+        var note = document.getElementById('comboSubjects');
+        function esc(s) {{ return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }}
+        function render(keepValue) {{
+            var list = (classSelect && COMBOS[classSelect.value]) || [];
+            var html = '<option value="">Not assigned yet (set later)</option>';
+            var found = false;
+            list.forEach(function(c) {{
+                if (c.name === keepValue) found = true;
+                html += '<option value="' + esc(c.name) + '"' + (c.name === keepValue ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+            }});
+            if (keepValue && keepValue !== 'SINGLE STREAM' && !found && classSelect && classSelect.value === CURRENT_CLASS) {{
+                html += '<option value="' + esc(keepValue) + '" selected>⚠ ' + esc(keepValue) + ' (not a defined combination)</option>';
+            }}
+            sel.innerHTML = html;
+            show();
+            if (!list.length && classSelect && classSelect.value) {{
+                note.textContent = 'No combinations are defined for this grade yet — add them on the Subject Combinations page, or register now and assign later.';
+            }}
+        }}
+        function show() {{
+            var list = (classSelect && COMBOS[classSelect.value]) || [];
+            var hit = list.filter(function(c) {{ return c.name === sel.value; }})[0];
+            note.textContent = hit ? 'Subjects: ' + hit.subjects : '';
+        }}
+        var CURRENT_CLASS = classSelect ? classSelect.value : '';
+        if (classSelect) classSelect.addEventListener('change', function() {{ render(classSelect.value === CURRENT_CLASS ? CURRENT : ''); }});
+        sel.addEventListener('change', show);
+        render(CURRENT);
+    }})();
+    </script>
+    """
+
+
+def _audit(cur, request, school_id, action, details):
+    """Same audit entry the rest of the app writes, inside a savepoint so a
+    logging hiccup can never abort the real change."""
+    try:
+        cur.execute("SAVEPOINT audit_sp;")
+        user_id = request.cookies.get("session_user_id")
+        label = None
+        if user_id:
+            cur.execute("SELECT full_name, email FROM users WHERE id = %s;", (user_id,))
+            row = cur.fetchone()
+            if row:
+                label = (row['full_name'] or row['email']) if isinstance(row, dict) else (row[0] or row[1])
+        cur.execute("INSERT INTO audit_log (school_id, user_id, actor_label, action, details) VALUES (%s, %s, %s, %s, %s);",
+                    (school_id, user_id, label, action, details))
+        cur.execute("RELEASE SAVEPOINT audit_sp;")
+    except Exception:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT audit_sp;")
+            cur.execute("RELEASE SAVEPOINT audit_sp;")
+        except Exception:
+            pass
+
+
+def _full_name(r):
+    return " ".join(x for x in (r.get('first_name'), r.get('middle_name'), r.get('last_name')) if x)
+
+
+@router.get("/admin/senior/assign-combinations/{school_id}", response_class=HTMLResponse)
+def assign_combinations_view(school_id: int, request: Request, grade_name: str = "Grade 10", saved: str = None):
+    """Set or change the subject combination for a whole class of Senior
+    School learners in one go. Nothing is saved until 'Save' is pressed."""
+    auth_error = require_admin_session(request, school_id)
+    if auth_error:
+        return auth_error
+    if grade_name not in SENIOR_GRADES:
+        grade_name = "Grade 10"
+
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT school_type FROM schools WHERE id = %s;", (school_id,))
+            school = cur.fetchone()
+            if not school or school['school_type'] != 'senior_school':
+                raise HTTPException(status_code=403, detail="Subject combinations are only available for Senior School institutions.")
+            options = get_senior_combination_options(cur, school_id).get(grade_name, [])
+            cur.execute("""
+                SELECT s.id, s.admission_number, s.first_name, s.middle_name, s.last_name, s.stream
+                FROM students s JOIN classes c ON c.id = s.class_id
+                WHERE s.school_id = %s AND c.grade_name = %s AND c.education_level = 'Senior School'
+                  AND (s.status IS NULL OR s.status != 'GRADUATED')
+                ORDER BY s.admission_number ASC;
+            """, (school_id, grade_name))
+            learners = cur.fetchall()
+
+    names = {o['name'] for o in options}
+    counts = {}
+    rows_html, unlinked = "", 0
+    for L in learners:
+        cur_stream = L['stream'] or ""
+        unassigned = cur_stream in ("", "SINGLE STREAM")
+        linked = cur_stream in names
+        counts[cur_stream if linked else ""] = counts.get(cur_stream if linked else "", 0) + 1
+        if not linked:
+            unlinked += 1
+        opts = '<option value="">Not assigned yet</option>' + "".join(
+            f'<option value="{esc(o["name"])}" {"selected" if o["name"] == cur_stream else ""}>{esc(o["name"])}</option>' for o in options)
+        if not linked and not unassigned:
+            opts += f'<option value="{esc(cur_stream)}" selected>⚠ {esc(cur_stream)} (not a defined combination)</option>'
+        rows_html += f"""
+        <tr class="learner-row border-b text-xs {'bg-amber-50' if not linked else ''}" data-search="{esc((_full_name(L) + ' ' + str(L['admission_number'] or '')).lower())}" data-unassigned="{'1' if not linked else '0'}">
+            <td class="p-2 font-mono">{esc(L['admission_number'] or '')}</td>
+            <td class="p-2 font-semibold text-slate-700">{esc(_full_name(L))}</td>
+            <td class="p-2"><select name="stream_{L['id']}" data-original="{esc(cur_stream if linked else ('' if unassigned else cur_stream))}" class="combo-pick w-full border rounded-lg p-1.5 bg-white text-xs">{opts}</select></td>
+        </tr>"""
+
+    summary = "".join(
+        f"<span class='text-[11px] font-semibold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700 mr-1 mb-1 inline-block'>{esc(o['name'])}: {counts.get(o['name'], 0)}</span>" for o in options)
+    summary += f"<span class='text-[11px] font-semibold px-2.5 py-1 rounded-full {'bg-amber-100 text-amber-800' if unlinked else 'bg-slate-100 text-slate-500'} mr-1 mb-1 inline-block'>Not linked: {unlinked}</span>"
+    bulk_opts = '<option value="">Choose a combination…</option>' + "".join(f'<option value="{esc(o["name"])}">{esc(o["name"])}</option>' for o in options)
+    tabs = "".join(
+        f"""<a href="/admin/senior/assign-combinations/{school_id}?grade_name={urllib.parse.quote(g)}" class="px-3 py-1.5 rounded-lg text-xs font-bold transition {'bg-indigo-700 text-white' if g == grade_name else 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">{g}</a>""" for g in SENIOR_GRADES)
+
+    return HTMLResponse(f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Assign Combinations</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <body class="bg-slate-100 min-h-screen p-4 sm:p-8">
+        <div class="max-w-3xl mx-auto space-y-4">
+            <div class="flex items-center justify-between">
+                <h1 class="text-lg font-black text-slate-800">👥 Assign Learners to Combinations</h1>
+                <a href="/timetable/combinations/{school_id}?grade_name={urllib.parse.quote(grade_name)}" class="text-xs font-bold text-slate-500 hover:text-slate-800">← Subject Combinations</a>
+            </div>
+            <div class="flex gap-2">{tabs}</div>
+            {f"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-3 rounded-lg'>✅ Saved — {esc(saved)} learner(s) updated.</div>" if saved else ""}
+            <div class="bg-white p-5 rounded-2xl border shadow-xs space-y-3">
+                <p class="text-xs text-slate-500">A learner's combination decides their timetable and which subjects print on their report. Changing it never deletes marks already entered. Nothing is saved until you press <b>Save</b>.</p>
+                <div>{summary}</div>
+                {"<p class='text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2'>No combinations are defined for " + esc(grade_name) + " yet — add them first on the Subject Combinations page.</p>" if not options else ""}
+                <div class="flex flex-wrap gap-2 items-center">
+                    <input type="text" id="search" placeholder="Search name or admission no…" class="flex-1 min-w-[160px] border rounded-lg px-3 py-2 text-xs">
+                    <label class="text-xs text-slate-600 flex items-center gap-1"><input type="checkbox" id="onlyUnlinked"> Only not linked</label>
+                </div>
+                <div class="flex flex-wrap gap-2 items-center bg-slate-50 border rounded-lg p-2.5">
+                    <span class="text-xs text-slate-600">Set every shown <b>not-linked</b> learner to</span>
+                    <select id="bulkPick" class="border rounded-lg p-1.5 text-xs bg-white">{bulk_opts}</select>
+                    <button type="button" id="bulkApply" class="text-xs font-bold bg-slate-700 text-white px-3 py-1.5 rounded-lg">Apply to the list</button>
+                </div>
+            </div>
+            <form method="post" action="/api/v1/senior/assign-combinations/{school_id}" class="bg-white rounded-2xl border shadow-xs overflow-hidden" onsubmit="var b=this.querySelector('button[type=submit]'); b.disabled=true; b.textContent='Saving…';">
+                <input type="hidden" name="grade_name" value="{esc(grade_name)}">
+                <div class="overflow-x-auto"><table class="w-full text-left">
+                    <thead><tr class="border-b-2 text-[11px] uppercase text-slate-400"><th class="p-2">Adm No.</th><th class="p-2">Learner</th><th class="p-2">Combination</th></tr></thead>
+                    <tbody id="rows">{rows_html or "<tr><td colspan='3' class='p-6 text-center text-xs text-slate-400'>No learners in this grade.</td></tr>"}</tbody>
+                </table></div>
+                <div class="p-4 border-t flex items-center justify-between">
+                    <span id="changeCount" class="text-xs text-slate-500">No changes yet</span>
+                    <button type="submit" class="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm px-5 py-2.5 rounded-xl">Save Combinations</button>
+                </div>
+            </form>
+        </div>
+        <script>
+        (function() {{
+            var rows = Array.prototype.slice.call(document.querySelectorAll('.learner-row'));
+            function refresh() {{
+                var q = document.getElementById('search').value.toLowerCase();
+                var only = document.getElementById('onlyUnlinked').checked;
+                rows.forEach(function(r) {{
+                    var show = r.getAttribute('data-search').indexOf(q) > -1 && (!only || r.getAttribute('data-unassigned') === '1');
+                    r.style.display = show ? '' : 'none';
+                }});
+            }}
+            function count() {{
+                var n = 0;
+                rows.forEach(function(r) {{
+                    var s = r.querySelector('.combo-pick');
+                    var changed = s.value !== s.getAttribute('data-original');
+                    r.style.outline = changed ? '2px solid #6366f1' : '';
+                    if (changed) n++;
+                }});
+                document.getElementById('changeCount').textContent = n ? n + ' unsaved change(s)' : 'No changes yet';
+            }}
+            document.getElementById('search').addEventListener('input', refresh);
+            document.getElementById('onlyUnlinked').addEventListener('change', refresh);
+            rows.forEach(function(r) {{ r.querySelector('.combo-pick').addEventListener('change', count); }});
+            document.getElementById('bulkApply').addEventListener('click', function() {{
+                var v = document.getElementById('bulkPick').value;
+                if (!v) return;
+                rows.forEach(function(r) {{
+                    if (r.style.display !== 'none' && r.getAttribute('data-unassigned') === '1') {{ r.querySelector('.combo-pick').value = v; }}
+                }});
+                count();
+            }});
+        }})();
+        </script>
+    </body>
+    </html>
+    """)
+
+
+@router.post("/api/v1/senior/assign-combinations/{school_id}")
+async def assign_combinations_save(school_id: int, request: Request):
+    """All-or-nothing: every choice is validated first, and if any one is
+    not a real combination for the grade, NOTHING is saved."""
+    auth_error = require_admin_session(request, school_id)
+    if auth_error:
+        return auth_error
+    form = await request.form()
+    grade_name = (form.get("grade_name") or "").strip()
+    if grade_name not in SENIOR_GRADES:
+        raise HTTPException(status_code=400, detail="Unknown grade.")
+    wanted = {}
+    for key in form.keys():
+        if key.startswith("stream_") and key[7:].isdigit():
+            wanted[int(key[7:])] = (form.get(key) or "").strip()
+
+    changed = 0
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT school_type FROM schools WHERE id = %s;", (school_id,))
+            school = cur.fetchone()
+            if not school or school['school_type'] != 'senior_school':
+                raise HTTPException(status_code=403, detail="Subject combinations are only available for Senior School institutions.")
+            options = get_senior_combination_options(cur, school_id).get(grade_name, [])
+            valid = {o['name'].casefold(): o['name'] for o in options}
+            cur.execute("""
+                SELECT s.id, s.stream, s.first_name, s.last_name FROM students s
+                JOIN classes c ON c.id = s.class_id
+                WHERE s.school_id = %s AND c.grade_name = %s AND c.education_level = 'Senior School'
+                  AND s.id = ANY(%s);
+            """, (school_id, grade_name, list(wanted.keys()) or [0]))
+            current = {r['id']: r for r in cur.fetchall()}
+
+            updates, errors = [], []
+            for sid, typed in wanted.items():
+                row = current.get(sid)
+                if not row:
+                    continue    # not in this school/grade — ignored, never touched
+                if typed == "" or typed.upper() == "SINGLE STREAM":
+                    new = "SINGLE STREAM"
+                elif typed.casefold() in valid:
+                    new = valid[typed.casefold()]
+                elif typed == (row['stream'] or ""):
+                    continue    # an old value left exactly as it was
+                else:
+                    errors.append(f"{row['first_name']} {row['last_name']}: '{typed}'")
+                    continue
+                if new != (row['stream'] or "SINGLE STREAM"):
+                    updates.append((new, sid, school_id, row['stream']))
+            if errors:
+                raise HTTPException(status_code=400, detail=f"Nothing was saved. These aren't combinations defined for {grade_name}: " + "; ".join(errors[:8]))
+            for new, sid, sch, old in updates:
+                cur.execute("UPDATE students SET stream = %s WHERE id = %s AND school_id = %s;", (new, sid, sch))
+            changed = len(updates)
+            conn.commit()
+            if changed:
+                _audit(cur, request, school_id, "senior_combinations_assigned", f"{changed} {grade_name} learner(s) assigned/changed combination")
+                conn.commit()
+    return RedirectResponse(url=f"/admin/senior/assign-combinations/{school_id}?grade_name={urllib.parse.quote(grade_name)}&saved={changed}", status_code=303)
+
+
 def bootstrap_senior_school_schema():
     """Creates/upgrades everything this module owns: the classes
     (Grade 10-12), the Senior School subject pool, and the
@@ -315,7 +659,7 @@ def bootstrap_senior_school_schema():
 
 
 @router.get("/timetable/combinations/{school_id}", response_class=HTMLResponse)
-def subject_combinations_view(school_id: int, request: Request, grade_name: str = "Grade 10", stream: str = ""):
+def subject_combinations_view(school_id: int, request: Request, grade_name: str = "Grade 10", stream: str = "", orphans: str = None, old: str = None):
     """Lets a school define its own Subject Combinations for Senior
     School — each with a name (used as that combination's `stream`
     value) and a specific set of ELECTIVE subjects, since real schools
@@ -372,6 +716,14 @@ def subject_combinations_view(school_id: int, request: Request, grade_name: str 
             """, (school_id, grade_name))
             real_student_streams = [r['stream'] for r in cur.fetchall()]
 
+            cur.execute("""
+                SELECT s.stream, COUNT(*) AS n FROM students s JOIN classes c ON s.class_id = c.id
+                WHERE s.school_id = %s AND c.grade_name = %s AND c.education_level = 'Senior School'
+                  AND (s.status IS NULL OR s.status != 'GRADUATED')
+                GROUP BY s.stream;
+            """, (school_id, grade_name))
+            learner_counts = {r['stream']: r['n'] for r in cur.fetchall()}
+
     combinations = {}
     for r in rows:
         combinations.setdefault(r['stream'], []).append(r)
@@ -381,6 +733,13 @@ def subject_combinations_view(school_id: int, request: Request, grade_name: str 
                class="px-3 py-1.5 rounded-lg text-xs font-bold transition {'bg-indigo-700 text-white' if g == grade_name else 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">{g}</a>"""
         for g in ["Grade 10", "Grade 11", "Grade 12"]
     )
+
+    _total_learners = sum(learner_counts.values())
+    _unlinked = sum(n for s, n in learner_counts.items() if s not in combinations)
+    assign_bar_html = f"""<div class="bg-white border rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs text-slate-600">👥 <b>{_total_learners}</b> learner(s) in {esc(grade_name)} · <b class="{'text-amber-700' if _unlinked else 'text-emerald-700'}">{_unlinked}</b> not linked to a combination</span>
+                <a href="/admin/senior/assign-combinations/{school_id}?grade_name={urllib.parse.quote(grade_name)}" class="text-xs font-bold bg-indigo-700 hover:bg-indigo-800 text-white px-3 py-2 rounded-lg">Assign learners to combinations →</a>
+            </div>""" + (f"""<div class="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-4 py-3 rounded-xl">⚠ {esc(orphans)} learner(s) are still registered under the old name <b>{esc(old or '')}</b>. Renaming a combination doesn't move learners — reassign them on the Assign Learners page.</div>""" if orphans and orphans != "0" else "")
 
     existing_html = ""
     for combo_name, subjects in combinations.items():
@@ -393,7 +752,7 @@ def subject_combinations_view(school_id: int, request: Request, grade_name: str 
         existing_html += f"""
         <div class="bg-white p-4 rounded-2xl border shadow-xs mb-3">
             <div class="flex justify-between items-start gap-2">
-                <h3 class="text-sm font-black text-slate-800">{esc(combo_name)}</h3>
+                <div><h3 class="text-sm font-black text-slate-800">{esc(combo_name)}</h3><p class="text-[11px] text-slate-500 mt-0.5">👥 {learner_counts.get(combo_name, 0)} learner(s) linked</p></div>
                 <div class="flex gap-2 shrink-0">
                     <form action="/api/v1/timetable/combinations/rename/{school_id}" method="post" class="flex gap-1 items-center" onsubmit="return this.new_stream.value.trim() !== '';">
                         <input type="hidden" name="grade_name" value="{esc(grade_name)}">
@@ -447,6 +806,8 @@ def subject_combinations_view(school_id: int, request: Request, grade_name: str 
                     <a href="/timetable/combinations/import/{school_id}" class="ml-auto text-xs font-bold text-indigo-700 hover:underline whitespace-nowrap">📤 Bulk Import from CSV</a>
                 </div>
             </div>
+
+            {assign_bar_html}
 
             <div class="bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs rounded-2xl px-4 py-3 leading-relaxed">
                 <b>CBC Senior School structure.</b> Each learner takes <b>7 examinable subjects</b>: 4 compulsory (English, Kiswahili — or Kenyan Sign Language for learners with hearing disabilities — Core or Essential Mathematics, and Community Service Learning) plus <b>3 electives</b>, at least 2 from the learner's chosen pathway (STEM, Social Sciences, or Arts &amp; Sports Science). Core Mathematics is for STEM; Essential Mathematics for the other pathways. Physical Education, ICT Skills and the Pastoral/Religious Programme are taught to everyone but are not examined. Notes below are advisory — they never change what you've saved.
@@ -620,8 +981,18 @@ async def rename_subject_combination(school_id: int, request: Request):
                 WHERE school_id = %s AND grade_name = %s AND stream = %s;
             """, (new_stream, school_id, grade_name, old_stream))
             conn.commit()
+            # Learners keep the stream they were registered with, so any still
+            # on the OLD name are no longer linked — say so rather than let it
+            # pass silently.
+            cur.execute("""
+                SELECT COUNT(*) AS n FROM students s JOIN classes c ON s.class_id = c.id
+                WHERE s.school_id = %s AND c.grade_name = %s AND c.education_level = 'Senior School'
+                  AND s.stream = %s AND (s.status IS NULL OR s.status != 'GRADUATED') AND %s != %s;
+            """, (school_id, grade_name, old_stream, old_stream, new_stream))
+            orphaned = int(cur.fetchone()['n'])
 
-    return RedirectResponse(url=f"/timetable/combinations/{school_id}?grade_name={urllib.parse.quote(grade_name)}", status_code=303)
+    extra = f"&orphans={orphaned}&old={urllib.parse.quote(old_stream)}" if orphaned else ""
+    return RedirectResponse(url=f"/timetable/combinations/{school_id}?grade_name={urllib.parse.quote(grade_name)}{extra}", status_code=303)
 
 
 @router.get("/timetable/combinations/import/{school_id}", response_class=HTMLResponse)
