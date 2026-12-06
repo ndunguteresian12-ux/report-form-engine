@@ -3043,6 +3043,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                 <span class="bg-gradient-to-r from-violet-500 to-violet-600 text-white px-3 py-2 rounded-xl shadow-xs">{st['active_term']} • {st['active_cycle']}</span>
                 <a href="/admin/school-settings/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">⚙️ School Settings</a>
                 <a href="/admin/notifications/custom/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📢 Send Notification</a>
+                <a href="/admin/sms-wallet/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💬 SMS Credit</a>
                 <a href="/admin/newsletter/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📰 Newsletter</a>
                 <a href="/timetable/dashboard/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📅 Timetable</a>
                 <a href="/admin/reports/marks-supervision/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🔍 Marks Supervision</a>
@@ -3771,6 +3772,7 @@ def superadmin_dashboard(request: Request, backup_started: str = None, backup_er
                 <a href="/superadmin/schemes/list" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📘 Schemes of Work</a>
                 <a href="/superadmin/active-users" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🟢 Active Users</a>
                 <a href="/superadmin/billing/receipts" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🧾 Receipts</a>
+                <a href="/superadmin/sms-wallets" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💬 SMS Wallets</a>
                 <a href="/superadmin/billing/settings" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💰 Billing Settings</a>
                 <a href="/superadmin/db-diagnostic" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🔍 DB Diagnostic</a>
                 <form action="/api/v1/superadmin/backup-now" method="post" onsubmit="return confirm('Trigger an on-demand database backup now? This runs in the background via GitHub Actions and does not affect any school\\'s live data.');">
