@@ -103,16 +103,21 @@ def is_teacher_of_this_class(cur, school_id: int, user_id: int, grade_name: str,
 #
 # --- SMS provider configuration ---
 # SMS_PROVIDER selects which backend send_sms() actually uses —
-# "africas_talking" (default) or "android_gateway". Every call site
+# "smsleopard" (default) or "android_gateway". Every call site
 # throughout the app just calls send_sms(phone, message); which real
 # service that reaches is purely a config switch here, never something
 # the calling code needs to know or change.
-SMS_PROVIDER = (os.getenv("SMS_PROVIDER") or "africas_talking").strip().lower()
+SMS_PROVIDER = (os.getenv("SMS_PROVIDER") or "smsleopard").strip().lower()
 
-# Africa's Talking config
-AT_USERNAME = (os.getenv("AFRICASTALKING_USERNAME") or "").strip() or None
-AT_API_KEY = (os.getenv("AFRICASTALKING_API_KEY") or "").strip() or None
-AT_SENDER_ID = (os.getenv("AFRICASTALKING_SENDER_ID") or "").strip() or None
+# SMS Leopard config (https://developers.smsleopard.com). Authentication is
+# HTTP Basic with the account's API key + API secret. These come ONLY from
+# environment variables (Render dashboard) — never put them in code.
+SMSLEOPARD_API_KEY = (os.getenv("SMSLEOPARD_API_KEY") or "").strip() or None
+SMSLEOPARD_API_SECRET = (os.getenv("SMSLEOPARD_API_SECRET") or "").strip() or None
+# The Sender ID registered on the SMS Leopard account. Their docs say to use
+# "SMS_Leopard" for testing until one is assigned.
+SMSLEOPARD_SENDER_ID = (os.getenv("SMSLEOPARD_SENDER_ID") or "").strip() or "SMS_Leopard"
+SMSLEOPARD_URL = "https://api.smsleopard.com/v1/sms/send"
 
 # Android SMS Gateway config (github.com/capcom6/android-sms-gateway,
 # cloud mode — the app on the phone connects out to sms-gate.app's cloud
@@ -130,10 +135,29 @@ ANDROID_GATEWAY_URL = "https://api.sms-gate.app/3rdparty/v1/message"
 # actually used against a real deployment.
 ANDROID_GATEWAY_LOCAL_URL = (os.getenv("ANDROID_GATEWAY_LOCAL_URL") or "").strip() or None
 
-if SMS_PROVIDER == "android_gateway":
-    _sms_configured = bool(ANDROID_GATEWAY_USERNAME and ANDROID_GATEWAY_PASSWORD)
+# HOW TO ADD ANOTHER SMS PROVIDER LATER (it is three small steps, and nothing
+# outside this file needs to change - every screen just calls send_sms()):
+#   1. Read its credentials from environment variables (like SMSLEOPARD_* above).
+#   2. Add one line to _SMS_PROVIDERS_CONFIGURED below: its name -> "are its
+#      credentials present?".
+#   3. Write a _send_via_<name>(phone_number, message) -> bool function (return
+#      True only when the provider accepted the message, set _last_sms_error
+#      otherwise) and register it in _SMS_SENDERS further down.
+# Then switch over by setting SMS_PROVIDER=<name> on Render. Billing to schools
+# is separate (SMS_PRICE_PER_PART), so a cheaper provider simply raises your margin.
+_SMS_PROVIDERS_CONFIGURED = {
+    "smsleopard": bool(SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET),
+    "android_gateway": bool(ANDROID_GATEWAY_USERNAME and ANDROID_GATEWAY_PASSWORD),
+}
+
+if SMS_PROVIDER in _SMS_PROVIDERS_CONFIGURED:
+    _sms_configured = _SMS_PROVIDERS_CONFIGURED[SMS_PROVIDER]
 else:
-    _sms_configured = bool(AT_USERNAME and AT_API_KEY)
+    # Anything else (for example a leftover SMS_PROVIDER=africas_talking
+    # setting on the server) is treated as "not configured": the app keeps
+    # running and messages are only logged, never sent. It cannot crash.
+    _sms_configured = False
+    logger.warning(f"Unknown SMS_PROVIDER '{SMS_PROVIDER}' - use one of: {', '.join(sorted(_SMS_PROVIDERS_CONFIGURED))}.")
 
 if _sms_configured:
     logger.info(f"SMS provider '{SMS_PROVIDER}' configured — messages will be sent via real SMS.")
@@ -162,62 +186,143 @@ def _kenyan_phone_to_international(phone_number: str) -> str:
     return "+254" + digits  # best-effort fallback for an unexpected format
 
 
-def send_sms(phone_number: str, message: str) -> bool:
-    """Sends an SMS via whichever provider SMS_PROVIDER selects, if
-    configured; otherwise logs the message as a simulated send. Returns
-    True if a real send succeeded or a simulated send was logged, False
-    only on a genuine sending failure."""
+# GSM 7-bit alphabet (what a normal SMS uses). Characters in the extension set
+# take two positions. Anything outside both forces the whole message to UCS-2
+# (70 characters per SMS instead of 160) - e.g. an em-dash or emoji.
+_GSM7_BASIC = set("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà")
+_GSM7_EXT = set("^{}\\[~]|€\f")
+
+
+def sms_parts(message: str) -> int:
+    """How many SMS 'parts' a message is billed as. One SMS holds 160 GSM
+    characters (153 each once it is split into several parts); a message with
+    any non-GSM character holds 70 (67 each when split). This is what SMS
+    providers count and charge by, so the app bills the same way."""
+    text = message or ""
+    if text == "":
+        return 1
+    if all(c in _GSM7_BASIC or c in _GSM7_EXT for c in text):
+        length = sum(2 if c in _GSM7_EXT else 1 for c in text)
+        return 1 if length <= 160 else -(-length // 153)
+    length = len(text.encode("utf-16-le")) // 2
+    return 1 if length <= 70 else -(-length // 67)
+
+
+def _kenyan_phone_to_254(phone_number: str):
+    """SMS Leopard wants digits only, no plus: 2547XXXXXXXX / 2541XXXXXXXX.
+    Accepts 07xx / 01xx / +254... / 254... / bare 9-digit numbers, with
+    spaces or dashes. Returns None when it is not a plausible Kenyan mobile
+    number, so we never send (or pay for) a message that cannot be
+    delivered."""
+    digits = "".join(c for c in str(phone_number or "") if c.isdigit())
+    if digits.startswith("254") and len(digits) == 12:
+        national = digits[3:]
+    elif digits.startswith("0") and len(digits) == 10:
+        national = digits[1:]
+    elif len(digits) == 9:
+        national = digits
+    else:
+        return None
+    if national[0] not in "71":
+        return None
+    return "254" + national
+
+
+def is_sms_configured() -> bool:
+    """True only when real SMS can actually be sent (provider known and its
+    credentials present). Used so the bulk screens never report messages as
+    'sent' when they were only logged."""
+    return _sms_configured
+
+
+def _send_via_android_gateway(phone_number: str, message: str) -> bool:
     global _last_sms_error
-
-    if not _sms_configured:
-        logger.info(f"[SIMULATED SMS] To: {phone_number} | Message: {message}")
-        return True
-
-    if SMS_PROVIDER == "android_gateway":
-        try:
-            url = ANDROID_GATEWAY_LOCAL_URL or ANDROID_GATEWAY_URL
-            response = http_requests.post(
-                url,
-                auth=(ANDROID_GATEWAY_USERNAME, ANDROID_GATEWAY_PASSWORD),
-                headers={"Content-Type": "application/json"},
-                json={
-                    "textMessage": {"text": message},
-                    "phoneNumbers": [_kenyan_phone_to_international(phone_number)],
-                },
-                timeout=15,
-            )
-            response.raise_for_status()
-            _last_sms_error = None
-            return True
-        except Exception as sms_err:
-            _last_sms_error = f"{type(sms_err).__name__}: {sms_err}"
-            logger.error(f"SMS send failed (android_gateway): {_last_sms_error}")
-            return False
-
-    # Default / "africas_talking"
     try:
+        url = ANDROID_GATEWAY_LOCAL_URL or ANDROID_GATEWAY_URL
         response = http_requests.post(
-            "https://api.africastalking.com/version1/messaging",
-            headers={
-                "apiKey": AT_API_KEY,
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept": "application/json",
+            url,
+            auth=(ANDROID_GATEWAY_USERNAME, ANDROID_GATEWAY_PASSWORD),
+            headers={"Content-Type": "application/json"},
+            json={
+                "textMessage": {"text": message},
+                "phoneNumbers": [_kenyan_phone_to_international(phone_number)],
             },
-            data={
-                "username": AT_USERNAME,
-                "to": phone_number,
-                "message": message,
-                **({"from": AT_SENDER_ID} if AT_SENDER_ID else {}),
-            },
-            timeout=10,
+            timeout=15,
         )
         response.raise_for_status()
         _last_sms_error = None
         return True
     except Exception as sms_err:
         _last_sms_error = f"{type(sms_err).__name__}: {sms_err}"
-        logger.error(f"SMS send failed (africas_talking): {_last_sms_error}")
+        logger.error(f"SMS send failed (android_gateway): {_last_sms_error}")
         return False
+
+
+def _send_via_smsleopard(phone_number: str, message: str) -> bool:
+    global _last_sms_error
+    number = _kenyan_phone_to_254(phone_number)
+    if not number:
+        _last_sms_error = "InvalidPhone: not a valid Kenyan mobile number"
+        logger.error("SMS not sent (smsleopard): invalid phone number")
+        return False
+
+    # One attempt only, deliberately NO automatic retry: if a request times out
+    # after SMS Leopard already accepted it, a retry would text the parent twice
+    # and be charged twice.
+    try:
+        response = http_requests.post(
+            SMSLEOPARD_URL,
+            auth=(SMSLEOPARD_API_KEY, SMSLEOPARD_API_SECRET),
+            json={
+                "source": SMSLEOPARD_SENDER_ID,
+                "message": message,
+                "destination": [{"number": number}],
+            },
+            timeout=15,
+        )
+    except Exception as sms_err:
+        _last_sms_error = f"{type(sms_err).__name__}: {sms_err}"
+        logger.error(f"SMS send failed (smsleopard): {_last_sms_error}")
+        return False
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    recipients = [r for r in (data.get("recipients") or []) if isinstance(r, dict)]
+    statuses = [str(r.get("status")) for r in recipients]
+
+    # Success needs ALL of: a 2xx reply, success=true, and (when SMS Leopard
+    # lists recipients) our number actually "queued". A 201 whose recipient is
+    # e.g. "invalid_phone" or "restricted_send_time" is NOT a delivered SMS.
+    if response.status_code in (200, 201) and data.get("success") is True and (not recipients or "queued" in statuses):
+        _last_sms_error = None
+        return True
+
+    detail = data.get("message") or (response.text or "")[:200]
+    _last_sms_error = f"HTTP {response.status_code}: {detail}" + (f" (recipient status: {', '.join(statuses)})" if statuses else "")
+    logger.error(f"SMS send failed (smsleopard): {_last_sms_error}")
+    return False
+
+
+# provider name -> the function that sends one message with it
+_SMS_SENDERS = {
+    "smsleopard": _send_via_smsleopard,
+    "android_gateway": _send_via_android_gateway,
+}
+
+
+def send_sms(phone_number: str, message: str) -> bool:
+    """Sends an SMS via whichever provider SMS_PROVIDER selects, if
+    configured; otherwise logs the message as a simulated send. Returns
+    True if a real send succeeded or a simulated send was logged, False
+    only on a genuine sending failure."""
+    if not _sms_configured:
+        logger.info(f"[SIMULATED SMS] To: {phone_number} | Message: {message}")
+        return True
+    return _SMS_SENDERS[SMS_PROVIDER](phone_number, message)
 
 
 # --- Database Setup ---

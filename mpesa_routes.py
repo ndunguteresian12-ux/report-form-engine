@@ -21,6 +21,13 @@ All prices (subscription termly/yearly amounts, scheme print price) are
 set by the Super Admin at /superadmin/billing/settings and stored in the
 billing_settings table — nothing money-related is hardcoded here.
 
+  3. SMS credit — a school admin tops up the school's prepaid SMS credit (used for
+     bulk SMS to parents, see notifications_routes.py). The full amount paid
+     becomes SMS credit the moment Safaricom confirms it. Switched on by the same
+     MPESA_BILLING_ENFORCED setting as everything else here. No receipt is issued
+     for it; the top-up is recorded (with the M-Pesa code) in the school's SMS
+     credit history.
+
 Receipts: every successful school SUBSCRIPTION payment (not teacher wallet top-ups) issues a receipt in the name
 of RECEIPT_BUSINESS_NAME (default "CoreDesk Technologies"). Optional extras to
 print on it: RECEIPT_KRA_PIN, RECEIPT_ADDRESS, RECEIPT_PHONE, RECEIPT_EMAIL.
@@ -687,6 +694,81 @@ async def staff_wallet_topup(school_id: int, request: Request, phone_number: str
 
 
 # ---------------------------------------------------------------------
+# SMS credit — a school admin tops up the school's prepaid SMS balance.
+# Money collected here is credited by the callback below (purpose
+# 'sms_topup'); the amount is the whole shillings asked for and checked
+# against what Safaricom reports, exactly like every other payment here.
+# ---------------------------------------------------------------------
+SMS_TOPUP_MIN = 50
+SMS_TOPUP_MAX = 150000
+
+
+@router.post("/admin/sms-wallet/{school_id}/topup")
+async def sms_wallet_topup(school_id: int, request: Request, phone_number: str = Form(...), amount: float = Form(...)):
+    auth_error = require_admin_session(request, school_id)
+    if auth_error:
+        return auth_error
+
+    if not BILLING_ENFORCED:
+        raise HTTPException(status_code=403, detail="Online SMS top-ups aren't live yet.")
+
+    viewer = get_current_session_user(request)
+    if not viewer:
+        raise HTTPException(status_code=401, detail="Not logged in.")
+
+    # Whole shillings only: STK Push charges int(amount), so a fractional
+    # figure would credit more SMS credit than was actually paid.
+    if not math.isfinite(amount) or amount != int(amount) or amount < SMS_TOPUP_MIN:
+        raise HTTPException(status_code=400, detail=f"Top-up amount must be a whole number of shillings, at least KES {SMS_TOPUP_MIN}.")
+    if amount > SMS_TOPUP_MAX:
+        raise HTTPException(status_code=400, detail=f"Top-up amount cannot be more than KES {SMS_TOPUP_MAX:,} at a time.")
+    amount = int(amount)
+
+    msisdn = _normalize_msisdn(phone_number)
+    if not msisdn or len(msisdn) != 12:
+        raise HTTPException(status_code=400, detail="Enter a valid Safaricom number, e.g. 07XXXXXXXX.")
+
+    try:
+        stk_response = await run_in_threadpool(
+            _initiate_stk_push,
+            msisdn,
+            amount,
+            f"EH-SMS{school_id}",
+            "SMS Credit",
+        )
+    except Exception as e:
+        logger.exception("STK push failed for SMS top-up, school %s", school_id)
+        return _page_shell("Payment Error", f"""
+            <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
+                <h2 class="text-lg font-black text-slate-800">Couldn't start the payment</h2>
+                <p class="text-sm text-slate-500">{esc(str(e))}</p>
+                <a href="/admin/sms-wallet/{school_id}" class="text-emerald-700 text-xs font-bold">← Try again</a>
+            </div>
+        """)
+
+    checkout_request_id = stk_response.get("CheckoutRequestID")
+    merchant_request_id = stk_response.get("MerchantRequestID")
+    if not checkout_request_id:
+        return _page_shell("Payment Error", f"""
+            <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
+                <h2 class="text-lg font-black text-slate-800">Couldn't start the payment</h2>
+                <p class="text-sm text-slate-500">{esc(stk_response.get('errorMessage') or stk_response.get('ResponseDescription') or 'Safaricom did not accept this request.')}</p>
+                <a href="/admin/sms-wallet/{school_id}" class="text-emerald-700 text-xs font-bold">← Try again</a>
+            </div>
+        """)
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO mpesa_transactions (school_id, initiated_by_user_id, purpose, reference_id, amount, phone_number, account_reference, merchant_request_id, checkout_request_id)
+                VALUES (%s, %s, 'sms_topup', %s, %s, %s, %s, %s, %s);
+            """, (school_id, viewer['id'], school_id, amount, msisdn, f"EH-SMS{school_id}", merchant_request_id, checkout_request_id))
+            conn.commit()
+
+    return RedirectResponse(url=f"/billing/status/{checkout_request_id}", status_code=303)
+
+
+# ---------------------------------------------------------------------
 # Scheme of work print/download — paid individually by each teacher out
 # of their wallet balance, once per scheme copy per year.
 # ---------------------------------------------------------------------
@@ -856,6 +938,8 @@ def mpesa_status_check(checkout_request_id: str):
             redirect_url = f"/billing/subscription/{txn['school_id']}"
         elif txn["purpose"] == "wallet_topup":
             redirect_url = f"/staff/wallet/{txn['school_id']}"
+        elif txn["purpose"] == "sms_topup":
+            redirect_url = f"/admin/sms-wallet/{txn['school_id']}"
 
     return JSONResponse({
         "status": txn["status"],
@@ -1269,6 +1353,17 @@ async def mpesa_callback(request: Request):
                         VALUES (%s, %s, %s, NOW())
                         ON CONFLICT (user_id) DO UPDATE SET balance = staff_wallets.balance + EXCLUDED.balance, updated_at = NOW();
                     """, (txn["reference_id"], txn["school_id"], txn["amount"]))
+                elif txn["purpose"] == "sms_topup":
+                    # The M-Pesa confirmation code is the credit's unique
+                    # reference, so the same payment can never be credited twice
+                    # (even if someone also adds it by hand in the superadmin page).
+                    from notifications_routes import credit_sms_wallet
+                    credited = credit_sms_wallet(
+                        cur, txn["school_id"], txn["amount"], mpesa_receipt_number or f"STK-{txn['id']}",
+                        note="M-Pesa top-up", user_id=txn.get("initiated_by_user_id"),
+                    )
+                    if credited is None:
+                        logger.error("SMS top-up %s (M-Pesa %s) was NOT credited: that code was already credited.", txn["id"], mpesa_receipt_number)
 
                 # Receipt for the payer — after crediting, and never able to undo it.
                 issued_receipt = _issue_receipt_safely(cur, txn, mpesa_receipt_number)
@@ -1609,9 +1704,11 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
     subscription_count = by_purpose.get('subscription', {}).get('cnt', 0) or 0
     staff_total = float(by_purpose.get('wallet_topup', {}).get('total', 0) or 0) + float(by_purpose.get('scheme_print', {}).get('total', 0) or 0)
     staff_count = (by_purpose.get('wallet_topup', {}).get('cnt', 0) or 0) + (by_purpose.get('scheme_print', {}).get('cnt', 0) or 0)
+    sms_total = float(by_purpose.get('sms_topup', {}).get('total', 0) or 0)
+    sms_count = by_purpose.get('sms_topup', {}).get('cnt', 0) or 0
 
     revenue_cards = f"""
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div class="bg-gradient-to-br from-indigo-50 to-white border border-indigo-100 rounded-xl p-4">
                 <p class="text-[10px] text-indigo-700 font-bold uppercase tracking-wide">Collected from Schools (Subscriptions)</p>
                 <p class="text-2xl font-black text-slate-900">KES {subscription_total:,.0f}</p>
@@ -1621,6 +1718,11 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
                 <p class="text-[10px] text-emerald-700 font-bold uppercase tracking-wide">Collected from Staff (Wallet Top-ups)</p>
                 <p class="text-2xl font-black text-slate-900">KES {staff_total:,.0f}</p>
                 <p class="text-xs text-slate-400">{staff_count} completed payment(s)</p>
+            </div>
+            <div class="bg-gradient-to-br from-amber-50 to-white border border-amber-100 rounded-xl p-4">
+                <p class="text-[10px] text-amber-700 font-bold uppercase tracking-wide">Collected from Schools (SMS Credit)</p>
+                <p class="text-2xl font-black text-slate-900">KES {sms_total:,.0f}</p>
+                <p class="text-xs text-slate-400">{sms_count} completed payment(s)</p>
             </div>
         </div>
     """
