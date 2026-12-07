@@ -39,6 +39,7 @@ from psycopg2.extras import RealDictCursor
 
 from shared import (
     esc, get_db_connection, send_sms, is_sms_configured, sms_parts, require_superadmin_session,
+    get_sms_diagnostics, get_smsleopard_balance, _kenyan_phone_to_254,
     require_school_session, require_admin_session, full_student_name,
     get_current_session_user, get_teacher_class_keys, teacher_can_access_class,
 )
@@ -359,7 +360,7 @@ def _settle_sms_send(log_id: int, school_id: int, sent: int, failed: int, parts_
                 RETURNING id;
             """, (sent, failed, parts_sent, refund, log_id))
             if cur.fetchone() and refund > 0:
-                _apply_wallet_credit(cur, school_id, refund, "refund", log_id=log_id, note=f"{failed} message(s) could not be delivered")
+                _apply_wallet_credit(cur, school_id, refund, "refund", log_id=log_id, note=f"{failed} message(s) could not be sent")
             conn.commit()
 
 
@@ -423,6 +424,18 @@ def _send_bulk_sms_task(batch: list, log_id: int, school_id: int):
         logger.error(f"Could not settle SMS send {log_id}: {e}")
 
 
+def _send_result_banner(sent, sms_live: bool) -> str:
+    """What the admin is told right after pressing send. Only claims SMS are
+    going out when they really are."""
+    if not sent:
+        return ""
+    if sms_live:
+        return ("<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2.5 rounded-xl'>✅ Saved to the learners' in-app notifications. "
+                "The SMS are being sent in the background. Any SMS the provider does not accept are refunded to your SMS credit automatically.</div>")
+    return ("<div class='bg-amber-50 border border-amber-200 text-amber-900 text-xs px-4 py-2.5 rounded-xl'>✅ Saved to the learners' in-app notifications.<br>"
+            "⚠️ <strong>No SMS were sent.</strong> SMS sending is switched off, or not set up yet, on this server.</div>")
+
+
 def _sms_error_banner(sms_error, need, have, school_id: int, can_top_up: bool) -> str:
     if sms_error != "insufficient":
         return ""
@@ -457,7 +470,7 @@ def _parent_phones_for_student(student: dict) -> list:
 # ============================================================
 
 @router.get("/admin/notifications/progress-reports/{school_id}", response_class=HTMLResponse)
-def progress_reports_preview(school_id: int, request: Request, grade_name: str, education_level: str, stream: str, sms_error: str = None, need: str = None, have: str = None):
+def progress_reports_preview(school_id: int, request: Request, grade_name: str, education_level: str, stream: str, sms_error: str = None, need: str = None, have: str = None, sending: str = None):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
@@ -546,6 +559,7 @@ def progress_reports_preview(school_id: int, request: Request, grade_name: str, 
                 <p class="text-xs text-indigo-600 mt-1">{len(has_marks)} of {len(students)} learner(s) have marks recorded for {esc(active_cycle)}. Only they'll get a message — the rest have nothing to report yet.</p>
             </div>
 
+            {_send_result_banner(sending, sms_live)}
             {billing_html}
 
             <div class="bg-white rounded-2xl border shadow-xs overflow-hidden">
@@ -690,8 +704,9 @@ def custom_notification_form(school_id: int, request: Request, sent: str = None,
     else:
         allowed_classes = all_classes
 
+    sms_live = SMS_SENDING_ENABLED and is_sms_configured()
     custom_billing_html = _sms_error_banner(sms_error, need, have, school_id, is_admin)
-    if SMS_SENDING_ENABLED and is_sms_configured():
+    if sms_live:
         with get_db_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 custom_billing_html += _sms_credit_box(get_sms_balance(cur, school_id), school_id, is_admin)
@@ -714,7 +729,7 @@ def custom_notification_form(school_id: int, request: Request, sent: str = None,
 
             {custom_billing_html}
 
-            {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2.5 rounded-xl'>✅ Sending now in the background — check back shortly to confirm delivery counts.</div>" if sent else ""}
+            {_send_result_banner(sent, sms_live)}
 
             <form action="/api/v1/notifications/custom/{school_id}" method="post" class="bg-white p-6 rounded-2xl border shadow-xs space-y-3" onsubmit="return confirm('Send this message now? SMS costs apply per recipient, and this cannot be undone once sent.');">
                 <div>
@@ -1013,7 +1028,7 @@ def sms_wallet_page(school_id: int, request: Request):
                 <ul class="list-disc pl-5 text-xs space-y-1">
                     <li>Each SMS costs <strong>KES {SMS_PRICE_PER_PART}</strong> per part. A message of up to 160 characters is 1 part; longer messages use more parts.</li>
                     <li>The cost is taken when you press send. If there is not enough credit, nothing is sent.</li>
-                    <li>Any message that could not be delivered is refunded to your credit automatically.</li>
+                    <li>Any SMS that could not be sent is refunded to your credit automatically.</li>
                     <li>Messages are sent from a no-reply sender, and start with your school's name. Parents cannot reply to them.</li>
                 </ul>
             </div>
@@ -1093,11 +1108,11 @@ def superadmin_sms_wallets(request: Request, result: str = None, n: str = None):
                 <h2 class="text-lg font-black text-slate-800">💳 SMS Credit - All Schools</h2>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-center">
                     <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">Collected from schools</p><p class="font-black text-slate-800">KES {revenue}</p></div>
-                    <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">SMS parts delivered</p><p class="font-black text-slate-800">{parts}</p></div>
+                    <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">SMS parts sent (accepted)</p><p class="font-black text-slate-800">{parts}</p></div>
                     <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">Est. SMS Leopard cost</p><p class="font-black text-slate-800">KES {est_cost}</p></div>
                     <div class="bg-emerald-50 rounded-xl p-3"><p class="text-[10px] uppercase text-emerald-600 font-bold">Est. earnings</p><p class="font-black text-emerald-700">KES {margin}</p></div>
                 </div>
-                <p class="text-[11px] text-slate-400 mt-3">Earnings are an estimate: what schools were charged for delivered SMS, minus KES {SMS_PROVIDER_COST_PER_PART} per part (set the real figure in SMS_PROVIDER_COST_PER_PART on Render). Total ever topped up: KES {_money(topped_up['held'])}. Keep your SMS Leopard balance funded, or sends will fail (schools are refunded automatically).</p>
+                <p class="text-[11px] text-slate-400 mt-3">Earnings are an estimate: what schools were charged for SMS the provider accepted, minus KES {SMS_PROVIDER_COST_PER_PART} per part (set the real figure in SMS_PROVIDER_COST_PER_PART on Render). Total ever topped up: KES {_money(topped_up['held'])}. Keep your SMS Leopard balance funded, or sends will fail (schools are refunded automatically).</p>
             </div>
 
             {price_warning}
@@ -1165,3 +1180,107 @@ async def superadmin_sms_wallet_reconcile(request: Request):
     if auth_error:
         return auth_error
     return RedirectResponse(url=f"/superadmin/sms-wallets?result=reconciled&n={reconcile_stuck_sms_sends()}", status_code=303)
+
+
+# ============================================================
+# Superadmin: send ONE test SMS and see exactly what the provider
+# answered, plus whether the account has credit and which sender ID
+# is in use. Costs one SMS; touches no school's credit or data.
+# ============================================================
+_SMS_TEST_MESSAGE = "Elimu Hub test message. If you can read this, SMS sending works. Do not reply."
+
+
+def _sms_failure_hint(text: str) -> str:
+    t = (text or "").lower()
+    if "insufficient" in t or "balance" in t:
+        return "Your SMS Leopard account has no credit. Top it up in the SMS Leopard dashboard, then try again."
+    if "credential" in t or "http 401" in t or "unauthor" in t:
+        return "SMS Leopard did not accept the API key/secret. Check SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET on Render (no spaces, the production pair)."
+    if "sender" in t:
+        return "The sender ID is not approved for your account. Check SMSLEOPARD_SENDER_ID matches an approved name exactly, or clear it to use the test sender."
+    if "restricted_send_time" in t:
+        return "SMS Leopard only sends promotional SMS to Safaricom numbers between 08:00 and 18:00. Try again in the daytime."
+    if "invalid_phone" in t or "invalidphone" in t or "invalid number" in t:
+        return "SMS Leopard says that is not a valid phone number."
+    if "in_denylist" in t:
+        return "That number opted out of messages from this sender ID."
+    return ""
+
+
+def _sms_test_page(result_html: str = "") -> str:
+    diag = get_sms_diagnostics()
+    balance, balance_error = get_smsleopard_balance()
+
+    def row(icon, label, text):
+        return f"<tr class='border-b border-slate-100 text-sm'><td class='p-2.5 w-8'>{icon}</td><td class='p-2.5 font-semibold text-slate-700'>{label}</td><td class='p-2.5 text-slate-600'>{text}</td></tr>"
+
+    rows = [row("✅" if diag["configured"] else "❌", "SMS provider", f"{esc(diag['provider'])} - " + ("API key and secret are set" if diag["configured"] else "<strong>credentials missing: nothing can be sent</strong>"))]
+    if diag["provider"] == "smsleopard":
+        if balance is not None:
+            rows.append(row("✅" if balance > 0 else "❌", "SMS Leopard credit", f"KES {balance:,.2f}" + ("" if balance > 0 else " - <strong>no credit, SMS Leopard will refuse to send</strong>")))
+        else:
+            rows.append(row("❌", "SMS Leopard credit", f"could not be read: {esc(balance_error)}"))
+        rows.append(row("⚠️" if diag["using_test_sender"] else "✅", "Sender ID", f"{esc(diag['sender_id'])}" + (" - this is SMS Leopard's TEST sender. Fine for this test, not for real parents. Set SMSLEOPARD_SENDER_ID once yours is approved." if diag["using_test_sender"] else "")))
+    rows.append(row("✅" if SMS_SENDING_ENABLED else "⚠️", "Bulk sending to parents", "switched ON" if SMS_SENDING_ENABLED else "switched OFF (SMS_SENDING_ENABLED is not true). Bulk SMS to parents are NOT sent until you turn this on. This test works either way."))
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | SMS Test</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <body class="bg-slate-100 min-h-screen p-4 sm:p-8">
+        <div class="max-w-2xl mx-auto space-y-4">
+            <div class="bg-white p-6 rounded-2xl border shadow-xs">
+                <h2 class="text-lg font-black text-slate-800">📨 SMS Test</h2>
+                <p class="text-xs text-slate-400 mb-3">Check your SMS setup, then send one real test message.</p>
+                <table class="w-full text-left">{''.join(rows)}</table>
+            </div>
+            {result_html}
+            <form method="post" action="/superadmin/sms-test" class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
+                <h3 class="font-black text-slate-800 text-sm">Send a test SMS</h3>
+                <input type="tel" name="phone_number" placeholder="Your phone, e.g. 07XXXXXXXX" required class="w-full border p-2.5 rounded-lg text-sm">
+                <p class="text-[11px] text-slate-400">Sends: "{esc(_SMS_TEST_MESSAGE)}" and uses about one SMS of your SMS Leopard credit. It does not touch any school's SMS credit.</p>
+                <button type="submit" class="w-full bg-indigo-700 hover:bg-indigo-800 text-white font-bold py-2.5 rounded-lg text-sm transition">Send test SMS</button>
+            </form>
+        </div>
+    </body>
+    </html>
+    """
+
+
+@router.get("/superadmin/sms-test", response_class=HTMLResponse)
+def superadmin_sms_test_page(request: Request):
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    return _sms_test_page()
+
+
+@router.post("/superadmin/sms-test", response_class=HTMLResponse)
+async def superadmin_sms_test_send(request: Request):
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    form = await request.form()
+    number = _kenyan_phone_to_254(form.get("phone_number") or "")
+
+    def box(colour, title, detail):
+        return f'<div class="bg-{colour}-50 border border-{colour}-200 text-{colour}-900 text-sm px-4 py-3 rounded-xl space-y-1"><p class="font-bold">{title}</p>{detail}</div>'
+
+    if not number:
+        return _sms_test_page(box("rose", "❌ Not sent: that is not a valid Kenyan mobile number.", "<p class='text-xs'>Use a format like 0712345678.</p>"))
+    if not is_sms_configured():
+        # send_sms() would only LOG a pretend send here and report success, so
+        # say plainly that nothing was sent.
+        return _sms_test_page(box("rose", "❌ Nothing was sent: the SMS credentials are not set on this server.", "<p class='text-xs'>Set SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET on Render.</p>"))
+
+    ok = send_sms(number, _SMS_TEST_MESSAGE)
+    diag = get_sms_diagnostics()
+    raw = diag["last_response"] or diag["last_error"] or "(no reply from the provider)"
+    raw_html = f"<p class='text-[11px] text-slate-500 break-all'>SMS Leopard replied: {esc(raw)}</p>"
+    if ok:
+        result = box("emerald", "✅ Accepted by the SMS provider for sending.",
+                     "<p class='text-xs'>This means SMS Leopard took the message, not that it has reached the phone. Check your phone now, and the delivery report in the SMS Leopard dashboard if nothing arrives within a minute or two.</p>" + raw_html)
+    else:
+        hint = _sms_failure_hint(f"{diag['last_error'] or ''} {diag['last_response'] or ''}")
+        result = box("rose", "❌ NOT sent.", (f"<p class='text-xs font-semibold'>{esc(hint)}</p>" if hint else "") + f"<p class='text-xs'>{esc(diag['last_error'] or '')}</p>" + raw_html)
+    return _sms_test_page(result)

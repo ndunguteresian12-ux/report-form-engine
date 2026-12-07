@@ -118,6 +118,7 @@ SMSLEOPARD_API_SECRET = (os.getenv("SMSLEOPARD_API_SECRET") or "").strip() or No
 # "SMS_Leopard" for testing until one is assigned.
 SMSLEOPARD_SENDER_ID = (os.getenv("SMSLEOPARD_SENDER_ID") or "").strip() or "SMS_Leopard"
 SMSLEOPARD_URL = "https://api.smsleopard.com/v1/sms/send"
+SMSLEOPARD_BALANCE_URL = "https://api.smsleopard.com/v1/balance"
 
 # Android SMS Gateway config (github.com/capcom6/android-sms-gateway,
 # cloud mode — the app on the phone connects out to sms-gate.app's cloud
@@ -168,6 +169,7 @@ else:
     )
 
 _last_sms_error = None
+_last_sms_response = None   # SMS Leopard's last raw reply (never contains credentials) - for the superadmin SMS test page
 
 
 def _kenyan_phone_to_international(phone_number: str) -> str:
@@ -259,7 +261,8 @@ def _send_via_android_gateway(phone_number: str, message: str) -> bool:
 
 
 def _send_via_smsleopard(phone_number: str, message: str) -> bool:
-    global _last_sms_error
+    global _last_sms_error, _last_sms_response
+    _last_sms_response = None
     number = _kenyan_phone_to_254(phone_number)
     if not number:
         _last_sms_error = "InvalidPhone: not a valid Kenyan mobile number"
@@ -285,6 +288,7 @@ def _send_via_smsleopard(phone_number: str, message: str) -> bool:
         logger.error(f"SMS send failed (smsleopard): {_last_sms_error}")
         return False
 
+    _last_sms_response = f"HTTP {response.status_code}: {(response.text or '')[:400]}"
     try:
         data = response.json()
     except ValueError:
@@ -323,6 +327,40 @@ def send_sms(phone_number: str, message: str) -> bool:
         logger.info(f"[SIMULATED SMS] To: {phone_number} | Message: {message}")
         return True
     return _SMS_SENDERS[SMS_PROVIDER](phone_number, message)
+
+
+def get_sms_diagnostics() -> dict:
+    """What the SMS setup looks like right now, for the superadmin test page.
+    Contains no credentials."""
+    return {
+        "provider": SMS_PROVIDER,
+        "configured": _sms_configured,
+        "sender_id": SMSLEOPARD_SENDER_ID if SMS_PROVIDER == "smsleopard" else None,
+        "using_test_sender": SMS_PROVIDER == "smsleopard" and SMSLEOPARD_SENDER_ID.lower() == "sms_leopard",
+        "last_error": _last_sms_error,
+        "last_response": _last_sms_response,
+    }
+
+
+def get_smsleopard_balance():
+    """(balance in KES, None) from SMS Leopard, or (None, reason). Read-only
+    and costs nothing; it also proves the API key and secret are accepted."""
+    if SMS_PROVIDER != "smsleopard" or not (SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET):
+        return None, "SMS Leopard is not configured on this server."
+    try:
+        response = http_requests.get(SMSLEOPARD_BALANCE_URL, auth=(SMSLEOPARD_API_KEY, SMSLEOPARD_API_SECRET), timeout=10)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    balance = data.get("balance")
+    if response.status_code == 200 and isinstance(balance, (int, float)) and not isinstance(balance, bool):
+        return float(balance), None
+    return None, f"HTTP {response.status_code}: {data.get('message') or (response.text or '')[:200]}"
 
 
 # --- Database Setup ---
