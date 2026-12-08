@@ -103,22 +103,23 @@ def is_teacher_of_this_class(cur, school_id: int, user_id: int, grade_name: str,
 #
 # --- SMS provider configuration ---
 # SMS_PROVIDER selects which backend send_sms() actually uses —
-# "smsleopard" (default) or "android_gateway". Every call site
+# "celcom" (default) or "android_gateway". Every call site
 # throughout the app just calls send_sms(phone, message); which real
 # service that reaches is purely a config switch here, never something
 # the calling code needs to know or change.
-SMS_PROVIDER = (os.getenv("SMS_PROVIDER") or "smsleopard").strip().lower()
+SMS_PROVIDER = (os.getenv("SMS_PROVIDER") or "celcom").strip().lower()
 
-# SMS Leopard config (https://developers.smsleopard.com). Authentication is
-# HTTP Basic with the account's API key + API secret. These come ONLY from
-# environment variables (Render dashboard) — never put them in code.
-SMSLEOPARD_API_KEY = (os.getenv("SMSLEOPARD_API_KEY") or "").strip() or None
-SMSLEOPARD_API_SECRET = (os.getenv("SMSLEOPARD_API_SECRET") or "").strip() or None
-# The Sender ID registered on the SMS Leopard account. Their docs say to use
-# "SMS_Leopard" for testing until one is assigned.
-SMSLEOPARD_SENDER_ID = (os.getenv("SMSLEOPARD_SENDER_ID") or "").strip() or "SMS_Leopard"
-SMSLEOPARD_URL = "https://api.smsleopard.com/v1/sms/send"
-SMSLEOPARD_BALANCE_URL = "https://api.smsleopard.com/v1/balance"
+# Celcom Africa config (https://celcomafrica.com/developers-center). Credentials
+# come ONLY from environment variables (Render dashboard) - never put them in
+# code. Get the Partner ID and API key from your Celcom account (the "GET API
+# KEY & PARTNER ID" button); the sender ID is the name Celcom registered for you.
+CELCOM_PARTNER_ID = (os.getenv("CELCOM_PARTNER_ID") or "").strip() or None
+CELCOM_API_KEY = (os.getenv("CELCOM_API_KEY") or "").strip() or None
+# No default on purpose: a message must never go out under a sender name that
+# was guessed rather than registered on your account.
+CELCOM_SENDER_ID = (os.getenv("CELCOM_SENDER_ID") or "").strip() or None
+CELCOM_SEND_URL = "https://isms.celcomafrica.com/api/services/sendsms/"
+CELCOM_BALANCE_URL = "https://isms.celcomafrica.com/api/services/getbalance/"
 
 # Android SMS Gateway config (github.com/capcom6/android-sms-gateway,
 # cloud mode — the app on the phone connects out to sms-gate.app's cloud
@@ -138,7 +139,7 @@ ANDROID_GATEWAY_LOCAL_URL = (os.getenv("ANDROID_GATEWAY_LOCAL_URL") or "").strip
 
 # HOW TO ADD ANOTHER SMS PROVIDER LATER (it is three small steps, and nothing
 # outside this file needs to change - every screen just calls send_sms()):
-#   1. Read its credentials from environment variables (like SMSLEOPARD_* above).
+#   1. Read its credentials from environment variables (like CELCOM_* above).
 #   2. Add one line to _SMS_PROVIDERS_CONFIGURED below: its name -> "are its
 #      credentials present?".
 #   3. Write a _send_via_<name>(phone_number, message) -> bool function (return
@@ -147,7 +148,7 @@ ANDROID_GATEWAY_LOCAL_URL = (os.getenv("ANDROID_GATEWAY_LOCAL_URL") or "").strip
 # Then switch over by setting SMS_PROVIDER=<name> on Render. Billing to schools
 # is separate (SMS_PRICE_PER_PART), so a cheaper provider simply raises your margin.
 _SMS_PROVIDERS_CONFIGURED = {
-    "smsleopard": bool(SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET),
+    "celcom": bool(CELCOM_PARTNER_ID and CELCOM_API_KEY and CELCOM_SENDER_ID),
     "android_gateway": bool(ANDROID_GATEWAY_USERNAME and ANDROID_GATEWAY_PASSWORD),
 }
 
@@ -169,7 +170,7 @@ else:
     )
 
 _last_sms_error = None
-_last_sms_response = None   # SMS Leopard's last raw reply (never contains credentials) - for the superadmin SMS test page
+_last_sms_response = None   # the provider's last raw reply (credentials are masked out) - for the superadmin SMS test page
 
 
 def _kenyan_phone_to_international(phone_number: str) -> str:
@@ -210,8 +211,46 @@ def sms_parts(message: str) -> int:
     return 1 if length <= 70 else -(-length // 67)
 
 
+import re as _re
+import unicodedata
+
+# Phone keyboards turn plain punctuation into "smart" characters that are NOT in
+# the GSM7 alphabet. Providers that accept GSM7 only (Celcom) would garble or
+# reject them, and a single one would also change how the message is billed.
+_GSM7_REPLACEMENTS = {
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u2032": "'", "\u02bc": "'", "`": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
+    "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-",
+    "\u2026": "...", "\u2022": "-", "\u00d7": "x", "\u2122": "TM", "\u00a9": "(c)", "\u00ae": "(R)",
+    "\u00a0": " ", "\u2002": " ", "\u2003": " ", "\u2009": " ", "\u202f": " ", "\t": " ",
+    "\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "", "\u00ad": "",
+}
+
+
+def to_gsm7(text) -> str:
+    """The text rewritten using only GSM7 characters: smart quotes and dashes
+    become plain ones, accents with no GSM form lose the accent (c-cedilla -> c),
+    emoji and invisible characters are dropped, anything else becomes '?'.
+    Safe to apply twice. Billing and sending both use this, so a school is
+    charged for exactly the text that is sent."""
+    out = []
+    for original in str(text or ""):
+        for ch in _GSM7_REPLACEMENTS.get(original, original):
+            if ch in _GSM7_BASIC or ch in _GSM7_EXT:
+                out.append(ch)
+                continue
+            base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+            if base and all(c in _GSM7_BASIC or c in _GSM7_EXT for c in base):
+                out.append(base)
+            elif unicodedata.category(ch) in ("So", "Sk", "Cf", "Cs", "Cc", "Mn", "Me"):
+                continue
+            else:
+                out.append("?")
+    return "".join(out)
+
+
 def _kenyan_phone_to_254(phone_number: str):
-    """SMS Leopard wants digits only, no plus: 2547XXXXXXXX / 2541XXXXXXXX.
+    """Providers want digits only, no plus: 2547XXXXXXXX / 2541XXXXXXXX.
     Accepts 07xx / 01xx / +254... / 254... / bare 9-digit numbers, with
     spaces or dashes. Returns None when it is not a plausible Kenyan mobile
     number, so we never send (or pay for) a message that cannot be
@@ -260,60 +299,117 @@ def _send_via_android_gateway(phone_number: str, message: str) -> bool:
         return False
 
 
-def _send_via_smsleopard(phone_number: str, message: str) -> bool:
+# What Celcom's reply codes mean (from their developer documentation).
+_CELCOM_CODES = {
+    1001: "Invalid sender ID", 1002: "Network not allowed", 1003: "Invalid mobile number", 1004: "Low bulk credits",
+    1005: "Failed. System error", 1006: "Invalid credentials", 1007: "Failed. System error", 1008: "No delivery report",
+    1009: "Unsupported data type", 1010: "Unsupported request type", 4090: "Internal error. Try again after 5 minutes",
+    4091: "No Partner ID is set", 4092: "No API key provided", 4093: "Details not found",
+}
+
+
+def _celcom_key(key) -> str:
+    return _re.sub(r"[^a-z]", "", str(key).lower())
+
+
+def _celcom_field(item, names):
+    """First value in a reply item whose key matches one of `names`, ignoring
+    capitalisation and punctuation (so 'response-code' and 'ResponseCode' match)."""
+    if isinstance(item, dict):
+        for k, v in item.items():
+            if _celcom_key(k) in names:
+                return v
+    return None
+
+
+def _celcom_code_of(item):
+    value = _celcom_field(item, ("responsecode", "resposecode", "code"))   # their docs have shown both spellings
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _redact(text: str) -> str:
+    """Never let a credential end up in stored text, even if a provider echoes it back."""
+    for secret in (CELCOM_API_KEY, CELCOM_PARTNER_ID):
+        if secret and len(secret) >= 4:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _interpret_celcom_reply(status_code: int, data):
+    """(accepted?, explanation). Fail-closed: only a reply that clearly says
+    success counts, so an unexpected reply is treated as NOT sent (and the
+    school is refunded) rather than as a send that may never have happened."""
+    if not (200 <= status_code < 300) or not isinstance(data, dict):
+        code = _celcom_code_of(data)
+        return False, f"HTTP {status_code}" + (f", Celcom code {code}: {_CELCOM_CODES.get(code, 'unknown')}" if code else "")
+    responses = data.get("responses")
+    if not isinstance(responses, list) or not responses:
+        code = _celcom_code_of(data)
+        if code is not None:
+            detail = _celcom_field(data, ("responsedescription", "resposedescription", "description", "message")) or _CELCOM_CODES.get(code, "unknown")
+            return False, f"Celcom code {code}: {detail}"
+        return False, "unrecognised reply from Celcom"
+    for item in responses:
+        code = _celcom_code_of(item)
+        if code is not None:
+            if code != 200:
+                detail = _celcom_field(item, ("responsedescription", "resposedescription", "description", "message")) or _CELCOM_CODES.get(code, "unknown")
+                return False, f"Celcom code {code}: {detail}"
+        elif not (isinstance(item, dict) and item.get("messageid")):
+            return False, "unrecognised reply from Celcom"
+    return True, ""
+
+
+def _send_via_celcom(phone_number: str, message: str) -> bool:
     global _last_sms_error, _last_sms_response
     _last_sms_response = None
     number = _kenyan_phone_to_254(phone_number)
     if not number:
         _last_sms_error = "InvalidPhone: not a valid Kenyan mobile number"
-        logger.error("SMS not sent (smsleopard): invalid phone number")
+        logger.error("SMS not sent (celcom): invalid phone number")
         return False
 
     # One attempt only, deliberately NO automatic retry: if a request times out
-    # after SMS Leopard already accepted it, a retry would text the parent twice
-    # and be charged twice.
+    # after Celcom already accepted it, a retry would text the parent twice and
+    # be charged twice.
     try:
         response = http_requests.post(
-            SMSLEOPARD_URL,
-            auth=(SMSLEOPARD_API_KEY, SMSLEOPARD_API_SECRET),
+            CELCOM_SEND_URL,
             json={
-                "source": SMSLEOPARD_SENDER_ID,
-                "message": message,
-                "destination": [{"number": number}],
+                "partnerID": CELCOM_PARTNER_ID,
+                "apikey": CELCOM_API_KEY,
+                "mobile": number,
+                "message": to_gsm7(message),
+                "shortcode": CELCOM_SENDER_ID,
+                "pass_type": "plain",
             },
             timeout=15,
         )
     except Exception as sms_err:
-        _last_sms_error = f"{type(sms_err).__name__}: {sms_err}"
-        logger.error(f"SMS send failed (smsleopard): {_last_sms_error}")
+        _last_sms_error = _redact(f"{type(sms_err).__name__}: {sms_err}")
+        logger.error(f"SMS send failed (celcom): {_last_sms_error}")
         return False
 
-    _last_sms_response = f"HTTP {response.status_code}: {(response.text or '')[:400]}"
+    _last_sms_response = _redact(f"HTTP {response.status_code}: {(response.text or '')[:400]}")
     try:
         data = response.json()
     except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    recipients = [r for r in (data.get("recipients") or []) if isinstance(r, dict)]
-    statuses = [str(r.get("status")) for r in recipients]
-
-    # Success needs ALL of: a 2xx reply, success=true, and (when SMS Leopard
-    # lists recipients) our number actually "queued". A 201 whose recipient is
-    # e.g. "invalid_phone" or "restricted_send_time" is NOT a delivered SMS.
-    if response.status_code in (200, 201) and data.get("success") is True and (not recipients or "queued" in statuses):
+        data = None
+    accepted, detail = _interpret_celcom_reply(response.status_code, data)
+    if accepted:
         _last_sms_error = None
         return True
-
-    detail = data.get("message") or (response.text or "")[:200]
-    _last_sms_error = f"HTTP {response.status_code}: {detail}" + (f" (recipient status: {', '.join(statuses)})" if statuses else "")
-    logger.error(f"SMS send failed (smsleopard): {_last_sms_error}")
+    _last_sms_error = _redact(detail)
+    logger.error(f"SMS send failed (celcom): {_last_sms_error}")
     return False
 
 
 # provider name -> the function that sends one message with it
 _SMS_SENDERS = {
-    "smsleopard": _send_via_smsleopard,
+    "celcom": _send_via_celcom,
     "android_gateway": _send_via_android_gateway,
 }
 
@@ -329,38 +425,63 @@ def send_sms(phone_number: str, message: str) -> bool:
     return _SMS_SENDERS[SMS_PROVIDER](phone_number, message)
 
 
+_SMS_PROVIDER_LABELS = {"celcom": "Celcom Africa", "android_gateway": "Android SMS Gateway"}
+
+
 def get_sms_diagnostics() -> dict:
     """What the SMS setup looks like right now, for the superadmin test page.
     Contains no credentials."""
+    missing = []
+    if SMS_PROVIDER == "celcom":
+        missing = [name for name, value in (("CELCOM_PARTNER_ID", CELCOM_PARTNER_ID), ("CELCOM_API_KEY", CELCOM_API_KEY), ("CELCOM_SENDER_ID", CELCOM_SENDER_ID)) if not value]
+    elif SMS_PROVIDER == "android_gateway":
+        missing = [name for name, value in (("ANDROID_GATEWAY_USERNAME", ANDROID_GATEWAY_USERNAME), ("ANDROID_GATEWAY_PASSWORD", ANDROID_GATEWAY_PASSWORD)) if not value]
     return {
         "provider": SMS_PROVIDER,
+        "provider_label": _SMS_PROVIDER_LABELS.get(SMS_PROVIDER, SMS_PROVIDER),
+        "known_provider": SMS_PROVIDER in _SMS_PROVIDERS_CONFIGURED,
         "configured": _sms_configured,
-        "sender_id": SMSLEOPARD_SENDER_ID if SMS_PROVIDER == "smsleopard" else None,
-        "using_test_sender": SMS_PROVIDER == "smsleopard" and SMSLEOPARD_SENDER_ID.lower() == "sms_leopard",
+        "missing": missing,
+        "sender_id": CELCOM_SENDER_ID if SMS_PROVIDER == "celcom" else None,
         "last_error": _last_sms_error,
         "last_response": _last_sms_response,
     }
 
 
-def get_smsleopard_balance():
-    """(balance in KES, None) from SMS Leopard, or (None, reason). Read-only
-    and costs nothing; it also proves the API key and secret are accepted."""
-    if SMS_PROVIDER != "smsleopard" or not (SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET):
-        return None, "SMS Leopard is not configured on this server."
+def get_sms_provider_balance():
+    """(balance, None) from the SMS provider, or (None, reason). Read-only and
+    costs nothing; it also proves the credentials are accepted. The number is
+    in the units your provider account shows (Celcom: your bulk credits)."""
+    if SMS_PROVIDER != "celcom":
+        return None, "Balance check is only available for Celcom."
+    if not (CELCOM_PARTNER_ID and CELCOM_API_KEY):
+        return None, "Celcom credentials are not set on this server."
     try:
-        response = http_requests.get(SMSLEOPARD_BALANCE_URL, auth=(SMSLEOPARD_API_KEY, SMSLEOPARD_API_SECRET), timeout=10)
+        response = http_requests.post(CELCOM_BALANCE_URL, json={"partnerID": CELCOM_PARTNER_ID, "apikey": CELCOM_API_KEY}, timeout=10)
     except Exception as e:
-        return None, f"{type(e).__name__}: {e}"
+        return None, _redact(f"{type(e).__name__}: {e}")
     try:
         data = response.json()
     except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    balance = data.get("balance")
-    if response.status_code == 200 and isinstance(balance, (int, float)) and not isinstance(balance, bool):
-        return float(balance), None
-    return None, f"HTTP {response.status_code}: {data.get('message') or (response.text or '')[:200]}"
+        data = None
+    candidates = []
+    if isinstance(data, dict):
+        candidates.append(data)
+        if isinstance(data.get("responses"), list):
+            candidates.extend(x for x in data["responses"] if isinstance(x, dict))
+    if 200 <= response.status_code < 300:
+        for item in candidates:
+            value = _celcom_field(item, ("credit", "credits", "balance", "bulkcredits"))
+            try:
+                if value is not None and not isinstance(value, bool):
+                    return float(str(value).replace(",", "").strip()), None
+            except ValueError:
+                pass
+    for item in candidates:
+        code = _celcom_code_of(item)
+        if code is not None and code != 200:
+            return None, f"Celcom code {code}: {_CELCOM_CODES.get(code, 'unknown')}"
+    return None, _redact(f"HTTP {response.status_code}: unexpected reply: {(response.text or '')[:200]}")
 
 
 # --- Database Setup ---

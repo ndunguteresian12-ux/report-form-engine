@@ -39,20 +39,20 @@ from psycopg2.extras import RealDictCursor
 
 from shared import (
     esc, get_db_connection, send_sms, is_sms_configured, sms_parts, require_superadmin_session,
-    get_sms_diagnostics, get_smsleopard_balance, _kenyan_phone_to_254,
+    get_sms_diagnostics, get_sms_provider_balance, to_gsm7, _kenyan_phone_to_254,
     require_school_session, require_admin_session, full_student_name,
     get_current_session_user, get_teacher_class_keys, teacher_can_access_class,
 )
 
 router = APIRouter()
 
-# Real SMS sending (SMS Leopard) is OFF unless the environment variable
+# Real SMS sending (Celcom Africa) is OFF unless the environment variable
 # SMS_SENDING_ENABLED is set to true on the server. It stays off by default, so
 # deploying this code changes nothing until you deliberately switch it on, and
 # you can switch it off again the same way. This ONLY gates the SMS-sending
 # step: in-app learner notifications and the pages themselves are always live,
 # since delivering a message inside the Learner Portal has nothing to do with
-# the SMS provider. Sending also requires the SMS Leopard credentials to be
+# the SMS provider. Sending also requires the Celcom credentials to be
 # present (is_sms_configured()); otherwise nothing is sent and nothing is
 # reported as sent.
 SMS_SENDING_ENABLED = (os.getenv("SMS_SENDING_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -78,7 +78,7 @@ def _money_env(name: str, default: str) -> Decimal:
 # What a school is charged per SMS PART (one SMS = up to 160 characters; longer
 # messages are split into more parts, exactly as the SMS provider bills them).
 SMS_PRICE_PER_PART = _money_env("SMS_PRICE_PER_PART", "2.10")
-# What SMS Leopard charges YOU per part. Used only to ESTIMATE your margin on
+# What your SMS provider (Celcom) charges YOU per part. Used only to ESTIMATE your margin on
 # the superadmin page; it never affects what schools are charged.
 SMS_PROVIDER_COST_PER_PART = _money_env("SMS_PROVIDER_COST_PER_PART", "0.30")
 
@@ -229,7 +229,7 @@ def _final_sms_text(message: str) -> str:
     """What is really sent to a parent: the message plus the no-reply note.
     Billing is always worked out from THIS text, so a school is charged for
     exactly what goes out."""
-    return (message or "").rstrip() + SMS_NO_REPLY_FOOTER
+    return to_gsm7((message or "").rstrip() + SMS_NO_REPLY_FOOTER)
 
 
 def _with_school_name(message: str, school_name: str) -> str:
@@ -1109,10 +1109,10 @@ def superadmin_sms_wallets(request: Request, result: str = None, n: str = None):
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-center">
                     <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">Collected from schools</p><p class="font-black text-slate-800">KES {revenue}</p></div>
                     <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">SMS parts sent (accepted)</p><p class="font-black text-slate-800">{parts}</p></div>
-                    <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">Est. SMS Leopard cost</p><p class="font-black text-slate-800">KES {est_cost}</p></div>
+                    <div class="bg-slate-50 rounded-xl p-3"><p class="text-[10px] uppercase text-slate-400 font-bold">Est. SMS provider cost</p><p class="font-black text-slate-800">KES {est_cost}</p></div>
                     <div class="bg-emerald-50 rounded-xl p-3"><p class="text-[10px] uppercase text-emerald-600 font-bold">Est. earnings</p><p class="font-black text-emerald-700">KES {margin}</p></div>
                 </div>
-                <p class="text-[11px] text-slate-400 mt-3">Earnings are an estimate: what schools were charged for SMS the provider accepted, minus KES {SMS_PROVIDER_COST_PER_PART} per part (set the real figure in SMS_PROVIDER_COST_PER_PART on Render). Total ever topped up: KES {_money(topped_up['held'])}. Keep your SMS Leopard balance funded, or sends will fail (schools are refunded automatically).</p>
+                <p class="text-[11px] text-slate-400 mt-3">Earnings are an estimate: what schools were charged for SMS the provider accepted, minus KES {SMS_PROVIDER_COST_PER_PART} per part (set the real figure in SMS_PROVIDER_COST_PER_PART on Render). Total ever topped up: KES {_money(topped_up['held'])}. Keep your SMS provider (Celcom) balance funded, or sends will fail (schools are refunded automatically).</p>
             </div>
 
             {price_warning}
@@ -1192,35 +1192,44 @@ _SMS_TEST_MESSAGE = "Elimu Hub test message. If you can read this, SMS sending w
 
 def _sms_failure_hint(text: str) -> str:
     t = (text or "").lower()
-    if "insufficient" in t or "balance" in t:
-        return "Your SMS Leopard account has no credit. Top it up in the SMS Leopard dashboard, then try again."
-    if "credential" in t or "http 401" in t or "unauthor" in t:
-        return "SMS Leopard did not accept the API key/secret. Check SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET on Render (no spaces, the production pair)."
-    if "sender" in t:
-        return "The sender ID is not approved for your account. Check SMSLEOPARD_SENDER_ID matches an approved name exactly, or clear it to use the test sender."
-    if "restricted_send_time" in t:
-        return "SMS Leopard only sends promotional SMS to Safaricom numbers between 08:00 and 18:00. Try again in the daytime."
-    if "invalid_phone" in t or "invalidphone" in t or "invalid number" in t:
-        return "SMS Leopard says that is not a valid phone number."
-    if "in_denylist" in t:
-        return "That number opted out of messages from this sender ID."
+    if "1004" in t or "low bulk credit" in t or "insufficient" in t:
+        return "Your Celcom account is out of credit. Top it up in your Celcom dashboard, then try again."
+    if "1006" in t or "4091" in t or "4092" in t or "invalid credentials" in t or "no api key" in t or "no partner id" in t:
+        return "Celcom did not accept the credentials. Check CELCOM_PARTNER_ID and CELCOM_API_KEY on Render (use the pair from the GET API KEY & PARTNER ID button, no spaces)."
+    if "1001" in t or "invalid sender" in t:
+        return "Celcom does not recognise that sender ID. Check CELCOM_SENDER_ID matches the sender ID registered and approved on your Celcom account exactly."
+    if "1003" in t or "invalid mobile" in t or "invalidphone" in t:
+        return "Celcom says that is not a valid mobile number."
+    if "1002" in t or "network not allowed" in t:
+        return "Celcom says that mobile network is not enabled on your account. Ask Celcom to enable it."
+    if "4090" in t or "internal error" in t or "1005" in t or "1007" in t or "system error" in t:
+        return "Celcom had a temporary problem on its side. Wait a few minutes and try again."
+    if "unrecognised reply" in t:
+        return "Celcom's reply was not in the expected format, so the message was treated as NOT sent. Please send me the reply shown below."
     return ""
 
 
 def _sms_test_page(result_html: str = "") -> str:
     diag = get_sms_diagnostics()
-    balance, balance_error = get_smsleopard_balance()
+    creds_present = diag["provider"] == "celcom" and not ({"CELCOM_PARTNER_ID", "CELCOM_API_KEY"} & set(diag["missing"]))
+    balance, balance_error = get_sms_provider_balance() if creds_present else (None, None)
 
     def row(icon, label, text):
         return f"<tr class='border-b border-slate-100 text-sm'><td class='p-2.5 w-8'>{icon}</td><td class='p-2.5 font-semibold text-slate-700'>{label}</td><td class='p-2.5 text-slate-600'>{text}</td></tr>"
 
-    rows = [row("✅" if diag["configured"] else "❌", "SMS provider", f"{esc(diag['provider'])} - " + ("API key and secret are set" if diag["configured"] else "<strong>credentials missing: nothing can be sent</strong>"))]
-    if diag["provider"] == "smsleopard":
+    if not diag["known_provider"]:
+        provider_text = f"<strong>unknown SMS_PROVIDER '{esc(diag['provider'])}': nothing can be sent</strong>. Remove SMS_PROVIDER on Render, or set it to celcom."
+    elif diag["configured"]:
+        provider_text = "credentials are all set"
+    else:
+        provider_text = f"<strong>not set up: nothing can be sent.</strong> Missing on Render: {esc(', '.join(diag['missing']))}"
+    rows = [row("✅" if diag["configured"] else "❌", "SMS provider", f"{esc(diag['provider_label'])} - {provider_text}")]
+    if diag["provider"] == "celcom":
         if balance is not None:
-            rows.append(row("✅" if balance > 0 else "❌", "SMS Leopard credit", f"KES {balance:,.2f}" + ("" if balance > 0 else " - <strong>no credit, SMS Leopard will refuse to send</strong>")))
-        else:
-            rows.append(row("❌", "SMS Leopard credit", f"could not be read: {esc(balance_error)}"))
-        rows.append(row("⚠️" if diag["using_test_sender"] else "✅", "Sender ID", f"{esc(diag['sender_id'])}" + (" - this is SMS Leopard's TEST sender. Fine for this test, not for real parents. Set SMSLEOPARD_SENDER_ID once yours is approved." if diag["using_test_sender"] else "")))
+            rows.append(row("✅" if balance > 0 else "❌", "Celcom balance", f"{balance:,.2f} (as shown in your Celcom account)" + ("" if balance > 0 else " - <strong>no credit, Celcom will refuse to send</strong>")))
+        elif creds_present:
+            rows.append(row("❌", "Celcom balance", f"could not be read: {esc(balance_error)}"))
+        rows.append(row("✅" if diag["sender_id"] else "❌", "Sender ID", esc(diag["sender_id"]) if diag["sender_id"] else "<strong>not set</strong>. Messages cannot be sent without the sender ID registered on your Celcom account (CELCOM_SENDER_ID)."))
     rows.append(row("✅" if SMS_SENDING_ENABLED else "⚠️", "Bulk sending to parents", "switched ON" if SMS_SENDING_ENABLED else "switched OFF (SMS_SENDING_ENABLED is not true). Bulk SMS to parents are NOT sent until you turn this on. This test works either way."))
 
     return f"""
@@ -1238,7 +1247,7 @@ def _sms_test_page(result_html: str = "") -> str:
             <form method="post" action="/superadmin/sms-test" class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
                 <h3 class="font-black text-slate-800 text-sm">Send a test SMS</h3>
                 <input type="tel" name="phone_number" placeholder="Your phone, e.g. 07XXXXXXXX" required class="w-full border p-2.5 rounded-lg text-sm">
-                <p class="text-[11px] text-slate-400">Sends: "{esc(_SMS_TEST_MESSAGE)}" and uses about one SMS of your SMS Leopard credit. It does not touch any school's SMS credit.</p>
+                <p class="text-[11px] text-slate-400">Sends: "{esc(_SMS_TEST_MESSAGE)}" and uses about one SMS of your Celcom credit. It does not touch any school's SMS credit.</p>
                 <button type="submit" class="w-full bg-indigo-700 hover:bg-indigo-800 text-white font-bold py-2.5 rounded-lg text-sm transition">Send test SMS</button>
             </form>
         </div>
@@ -1271,15 +1280,15 @@ async def superadmin_sms_test_send(request: Request):
     if not is_sms_configured():
         # send_sms() would only LOG a pretend send here and report success, so
         # say plainly that nothing was sent.
-        return _sms_test_page(box("rose", "❌ Nothing was sent: the SMS credentials are not set on this server.", "<p class='text-xs'>Set SMSLEOPARD_API_KEY and SMSLEOPARD_API_SECRET on Render.</p>"))
+        return _sms_test_page(box("rose", "❌ Nothing was sent: the SMS credentials are not set on this server.", f"<p class='text-xs'>Missing on Render: {esc(', '.join(get_sms_diagnostics()['missing']) or 'a valid SMS_PROVIDER')}</p>"))
 
     ok = send_sms(number, _SMS_TEST_MESSAGE)
     diag = get_sms_diagnostics()
     raw = diag["last_response"] or diag["last_error"] or "(no reply from the provider)"
-    raw_html = f"<p class='text-[11px] text-slate-500 break-all'>SMS Leopard replied: {esc(raw)}</p>"
+    raw_html = f"<p class='text-[11px] text-slate-500 break-all'>The provider replied: {esc(raw)}</p>"
     if ok:
         result = box("emerald", "✅ Accepted by the SMS provider for sending.",
-                     "<p class='text-xs'>This means SMS Leopard took the message, not that it has reached the phone. Check your phone now, and the delivery report in the SMS Leopard dashboard if nothing arrives within a minute or two.</p>" + raw_html)
+                     "<p class='text-xs'>This means Celcom took the message, not that it has reached the phone. Check your phone now, and the delivery report in your Celcom dashboard if nothing arrives within a minute or two.</p>" + raw_html)
     else:
         hint = _sms_failure_hint(f"{diag['last_error'] or ''} {diag['last_response'] or ''}")
         result = box("rose", "❌ NOT sent.", (f"<p class='text-xs font-semibold'>{esc(hint)}</p>" if hint else "") + f"<p class='text-xs'>{esc(diag['last_error'] or '')}</p>" + raw_html)
