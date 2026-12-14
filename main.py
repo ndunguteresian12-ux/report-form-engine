@@ -853,6 +853,12 @@ def bootstrap_database_schema():
                 -- Junior School options either.
                 ALTER TABLE schools ADD COLUMN IF NOT EXISTS school_type VARCHAR(20) NOT NULL DEFAULT 'comprehensive';
 
+                -- Public or private school, declared at registration. NULL for
+                -- every school that existed before this was added; a super
+                -- admin classifies those. Billing reads it (see mpesa_routes).
+                ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership VARCHAR(10);
+                ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership_confirmed_at TIMESTAMP;
+
                 -- Head of Institution's signature image, shown pre-printed
                 -- on every report card above the signature line — saves the
                 -- admin/headteacher from hand-signing each physical copy.
@@ -1413,6 +1419,11 @@ app.include_router(student_portal_router)
 from notifications_routes import router as notifications_router, bootstrap_notifications_schema
 bootstrap_notifications_schema()
 app.include_router(notifications_router)
+
+# --- Super Admin promotional SMS to school staff (see promo_sms_routes.py) ---
+from promo_sms_routes import router as promo_sms_router, bootstrap_promo_sms_schema
+bootstrap_promo_sms_schema()
+app.include_router(promo_sms_router)
 
 # --- Senior School / CBC Grade 10-12 (extracted to its own file — see senior_school_routes.py) ---
 from senior_school_routes import router as senior_school_router, bootstrap_senior_school_schema
@@ -2324,6 +2335,19 @@ def public_registration_portal():
                         </div>
                     </div>
                     <div>
+                        <label class="block font-bold text-white">School Ownership</label>
+                        <div class="grid grid-cols-2 gap-2 mt-1">
+                            <label class="flex items-start gap-2 p-3 border-2 border-white/40 rounded-lg cursor-pointer bg-transparent hover:bg-white/10 has-[:checked]:border-emerald-400 has-[:checked]:bg-emerald-900/30">
+                                <input type="radio" name="school_ownership" value="public" required class="mt-0.5">
+                                <span><b class="block text-white">Public School</b><span class="text-[10px] font-bold text-slate-300">Government-sponsored / public</span></span>
+                            </label>
+                            <label class="flex items-start gap-2 p-3 border-2 border-white/40 rounded-lg cursor-pointer bg-transparent hover:bg-white/10 has-[:checked]:border-emerald-400 has-[:checked]:bg-emerald-900/30">
+                                <input type="radio" name="school_ownership" value="private" required class="mt-0.5">
+                                <span><b class="block text-white">Private School</b><span class="text-[10px] font-bold text-slate-300">Privately owned / fee-charging</span></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div>
                         <label class="block font-bold text-white">Official School Name</label>
                         <input type="text" name="school_name" placeholder="e.g. Kilimani Academy" class="w-full p-2.5 border-2 border-white/50 rounded-lg mt-1 bg-transparent text-white font-bold" required>
                     </div>
@@ -2395,6 +2419,7 @@ async def register_new_tenant_pipeline(
     admin_password: str = Form(...),
     admin_phone_number: str = Form(...),
     school_type: str = Form("comprehensive"),
+    school_ownership: str = Form(""),
     accept_terms: str = Form(None),
     logo_file: UploadFile = File(None)
 ):
@@ -2407,6 +2432,9 @@ async def register_new_tenant_pipeline(
     school_type = school_type.strip().lower()
     if school_type not in ("comprehensive", "senior_school"):
         school_type = "comprehensive"
+    school_ownership = (school_ownership or "").strip().lower()
+    if school_ownership not in ("public", "private"):
+        raise HTTPException(status_code=400, detail="Please choose whether your school is a public or a private school.")
 
     if not school_name or not sub_county or not physical_address:
         raise HTTPException(status_code=400, detail="School name, sub-county, and address are all required.")
@@ -2476,9 +2504,9 @@ async def register_new_tenant_pipeline(
                 raise HTTPException(status_code=400, detail="Registration Refused: Email already allocated.")
             
             cur.execute("""
-                INSERT INTO schools (name, sub_county, physical_address, logo_url, wallet_balance, theme_color, status, terms_accepted_at, subscription_expires_at, school_type)
-                VALUES (%s, %s, %s, %s, 0.00, 'emerald', 'pending', NOW(), NOW() + (%s || ' days')::INTERVAL, %s) RETURNING id;
-            """, (school_name, sub_county, physical_address, logo_resolved_url, free_trial_days, school_type))
+                INSERT INTO schools (name, sub_county, physical_address, logo_url, wallet_balance, theme_color, status, terms_accepted_at, subscription_expires_at, school_type, ownership)
+                VALUES (%s, %s, %s, %s, 0.00, 'emerald', 'pending', NOW(), NOW() + (%s || ' days')::INTERVAL, %s, %s) RETURNING id;
+            """, (school_name, sub_county, physical_address, logo_resolved_url, free_trial_days, school_type, school_ownership))
             new_school_id = cur.fetchone()['id']
 
             cur.execute("""
@@ -3406,6 +3434,8 @@ def fix_schools_school_type_column(request: Request):
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS school_type VARCHAR(20) NOT NULL DEFAULT 'comprehensive';")
+            cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership VARCHAR(10);")
+            cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership_confirmed_at TIMESTAMP;")
             cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS hoi_signature_url VARCHAR(512);")
             conn.commit()
 
@@ -3774,7 +3804,9 @@ def superadmin_dashboard(request: Request, backup_started: str = None, backup_er
                 <a href="/superadmin/billing/receipts" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🧾 Receipts</a>
                 <a href="/superadmin/sms-wallets" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💬 SMS Wallets</a>
                 <a href="/superadmin/sms-test" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📨 SMS Test</a>
+                <a href="/superadmin/promo-sms" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📣 Promo SMS</a>
                 <a href="/superadmin/billing/settings" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💰 Billing Settings</a>
+                <a href="/superadmin/billing/school-categories" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🏷️ School Categories</a>
                 <a href="/superadmin/db-diagnostic" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🔍 DB Diagnostic</a>
                 <form action="/api/v1/superadmin/backup-now" method="post" onsubmit="return confirm('Trigger an on-demand database backup now? This runs in the background via GitHub Actions and does not affect any school\\'s live data.');">
                     <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-xl text-xs font-bold transition">💾 Backup Now</button>
@@ -4574,6 +4606,11 @@ def superadmin_school_detail(school_id: int, request: Request, undone: str = Non
             {promotion_html}
 
             {advance_auth_html}
+
+            <a href="/superadmin/billing/school/{school_id}" class="block bg-white rounded-2xl border shadow-xs p-5 hover:bg-slate-50 transition">
+                <h2 class="text-sm font-black text-slate-800">💰 Billing category &amp; agreed rate →</h2>
+                <p class="text-xs text-slate-500 mt-1">See whether this school is public or private, what it is charged, and set an agreed rate for a private school.</p>
+            </a>
 
             <div class="bg-white rounded-2xl border shadow-xs p-5">
                 <h2 class="text-sm font-black text-slate-800 mb-3">👤 Admin Contact</h2>
