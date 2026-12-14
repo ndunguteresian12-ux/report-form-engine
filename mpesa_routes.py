@@ -170,6 +170,32 @@ def bootstrap_mpesa_schema():
             cur.execute("ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS subscription_minimum_termly NUMERIC(10, 2) NOT NULL DEFAULT 0;")
             cur.execute("ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS subscription_minimum_yearly NUMERIC(10, 2) NOT NULL DEFAULT 0;")
 
+            # Public vs private school pricing. The per-learner columns above
+            # are the PUBLIC school rates; these are the PRIVATE-school
+            # defaults. Both default to 0 (= "not set"), so nothing changes
+            # for anyone until the Super Admin fills them in.
+            for _col in ("private_per_student_termly", "private_per_student_yearly",
+                         "private_minimum_termly", "private_minimum_yearly"):
+                cur.execute(f"ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS {_col} NUMERIC(10, 2) NOT NULL DEFAULT 0;")
+            # A school's category. NULL = not declared yet (every school that
+            # existed before this feature starts that way).
+            cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership VARCHAR(10);")
+            cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership_confirmed_at TIMESTAMP;")
+            # Optional per-school agreed rate for PRIVATE schools (e.g. a deal
+            # struck with a director). Blank figure = use the private default.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS school_billing_terms (
+                    school_id INTEGER PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE,
+                    custom_per_student_termly NUMERIC(10, 2),
+                    custom_per_student_yearly NUMERIC(10, 2),
+                    custom_minimum_termly NUMERIC(10, 2),
+                    custom_minimum_yearly NUMERIC(10, 2),
+                    note TEXT,
+                    updated_by_user_id INTEGER,
+                    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+                );
+            """)
+
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS mpesa_transactions (
                     id SERIAL PRIMARY KEY,
@@ -265,7 +291,9 @@ def get_billing_settings() -> dict:
             row = dict(cur.fetchone())
     for key in ("subscription_termly_amount", "subscription_yearly_amount", "scheme_print_amount",
                 "subscription_per_student_termly", "subscription_per_student_yearly",
-                "subscription_minimum_termly", "subscription_minimum_yearly"):
+                "subscription_minimum_termly", "subscription_minimum_yearly",
+                "private_per_student_termly", "private_per_student_yearly",
+                "private_minimum_termly", "private_minimum_yearly"):
         row[key] = float(row[key])
     return row
 
@@ -280,14 +308,42 @@ def get_billing_settings() -> dict:
 # asked to pay is exactly what gets credited.
 # ---------------------------------------------------------------------
 
-def calculate_subscription_amount(settings: dict, student_count: int, plan: str) -> dict:
+def resolve_school_rates(settings: dict, ownership, custom, plan: str):
+    """Which per-learner rate and minimum fee apply to one school for one
+    plan. Returns (rate, minimum, source).
+
+      public school   -> the public rates
+      private school  -> the private defaults, except any figure the Super
+                         Admin has agreed with that school (custom), which
+                         replaces it field by field
+      no category yet -> (None, None, 'unclassified'): the school can't be
+                         billed until a super admin classifies it
+    """
+    if ownership == "public":
+        return (settings["subscription_per_student_%s" % plan], settings["subscription_minimum_%s" % plan], "public")
+    if ownership == "private":
+        rate, minimum, source = settings["private_per_student_%s" % plan], settings["private_minimum_%s" % plan], "private"
+        if custom:
+            if custom.get("custom_per_student_%s" % plan) is not None:
+                rate, source = custom["custom_per_student_%s" % plan], "agreed"
+            if custom.get("custom_minimum_%s" % plan) is not None:
+                minimum, source = custom["custom_minimum_%s" % plan], "agreed"
+        return (rate, minimum, source)
+    return (None, None, "unclassified")
+
+
+def calculate_subscription_amount(settings: dict, student_count: int, plan: str, school_pricing: dict = None) -> dict:
     """Pure function (no database) — easy to test.
 
     flat mode        -> the Super Admin's flat termly/yearly amount, unchanged
                         from how this system has always charged.
-    per_student mode -> learners x per-learner rate, but never less than the
-                        plan's minimum fee, rounded UP to a whole shilling
+    per_student mode -> learners x per-learner rate (public / private /
+                        agreed — see resolve_school_rates), but never less
+                        than the minimum fee, rounded UP to a whole shilling
                         (STK Push only accepts whole shillings).
+
+    `school_pricing` is {'ownership': 'public'|'private'|None, 'custom': {...}|None}.
+    Left out, the school is priced as a public school (the original behaviour).
     """
     if plan not in ("termly", "yearly"):
         raise ValueError("Unknown plan.")
@@ -296,15 +352,35 @@ def calculate_subscription_amount(settings: dict, student_count: int, plan: str)
     if settings.get("subscription_pricing_mode") != "per_student":
         flat = settings["subscription_termly_amount"] if plan == "termly" else settings["subscription_yearly_amount"]
         return {"mode": "flat", "students": student_count, "rate": None,
-                "minimum": None, "minimum_applied": False, "amount": flat}
+                "minimum": None, "minimum_applied": False, "amount": flat, "source": None}
 
-    rate = Decimal(str(settings["subscription_per_student_%s" % plan]))
-    minimum = Decimal(str(settings["subscription_minimum_%s" % plan]))
+    pricing = school_pricing or {"ownership": "public", "custom": None}
+    rate_f, min_f, source = resolve_school_rates(settings, pricing.get("ownership"), pricing.get("custom"), plan)
+    if source == "unclassified":
+        return {"mode": "per_student", "students": student_count, "rate": None,
+                "minimum": None, "minimum_applied": False, "amount": 0, "source": source}
+
+    rate = Decimal(str(rate_f))
+    minimum = Decimal(str(min_f))
     raw = rate * student_count
     charged = max(raw, minimum)
     return {"mode": "per_student", "students": student_count, "rate": float(rate),
             "minimum": float(minimum), "minimum_applied": raw < minimum,
-            "amount": int(charged.to_integral_value(rounding=ROUND_CEILING))}
+            "amount": int(charged.to_integral_value(rounding=ROUND_CEILING)), "source": source}
+
+
+def get_school_pricing(cur, school_id: int) -> dict:
+    """A school's category and any agreed (custom) rate, for pricing."""
+    cur.execute("SELECT ownership FROM schools WHERE id = %s;", (school_id,))
+    row = cur.fetchone()
+    ownership = row["ownership"] if row else None
+    cur.execute("""
+        SELECT custom_per_student_termly, custom_per_student_yearly, custom_minimum_termly, custom_minimum_yearly
+        FROM school_billing_terms WHERE school_id = %s;
+    """, (school_id,))
+    t = cur.fetchone()
+    custom = {k: (float(v) if v is not None else None) for k, v in dict(t).items()} if t else None
+    return {"ownership": ownership, "custom": custom}
 
 
 def count_billable_students(cur, school_id: int) -> int:
@@ -320,12 +396,14 @@ def count_billable_students(cur, school_id: int) -> int:
 
 
 def get_subscription_quotes(school_id: int, settings: dict = None) -> dict:
-    """{'termly': quote, 'yearly': quote} for one school, from a single count."""
+    """{'termly': quote, 'yearly': quote} for one school — its learner count,
+    its category and any agreed rate are all read here, on the server."""
     settings = settings or get_billing_settings()
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             students = count_billable_students(cur, school_id)
-    return {plan: calculate_subscription_amount(settings, students, plan) for plan in ("termly", "yearly")}
+            pricing = get_school_pricing(cur, school_id)
+    return {plan: calculate_subscription_amount(settings, students, plan, pricing) for plan in ("termly", "yearly")}
 
 
 def _normalize_msisdn(phone: str) -> str:
@@ -442,12 +520,17 @@ def subscription_billing_page(school_id: int, request: Request):
     per_student_mode = settings.get("subscription_pricing_mode") == "per_student"
     pricing_unavailable = per_student_mode and any(q["amount"] < 1 for q in quotes.values())
 
+    unavailable_msg = ("Your school's category (public or private) hasn't been confirmed yet, so your subscription fee can't be worked out."
+                       if any(q.get("source") == "unclassified" for q in quotes.values())
+                       else "Subscription pricing for your school isn't ready yet.") + " Please contact Elimu Hub support."
+
     def _plan_detail(q):
-        if q["mode"] != "per_student":
+        if q["mode"] != "per_student" or q.get("rate") is None:
             return ""
-        line = f"{q['students']:,} learners × KES {q['rate']:,.2f}"
+        label = {"public": "public school rate", "private": "private school rate", "agreed": "your agreed rate"}.get(q.get("source"), "")
+        line = f"{q['students']:,} learners × KES {q['rate']:,.2f}" + (f" ({label})" if label else "")
         if q["minimum_applied"]:
-            line = f"Minimum fee applies (KES {q['minimum']:,.0f})"
+            line = f"Minimum fee applies (KES {q['minimum']:,.0f})" + (f" — {label}" if label else "")
         return f'<span class="block text-[11px] text-slate-400 font-normal ml-5">{esc(line)}</span>'
 
     plan_options = "".join(
@@ -473,7 +556,7 @@ def subscription_billing_page(school_id: int, request: Request):
     elif pricing_unavailable:
         payment_section = f"""
             <div class="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-4 py-3 rounded-xl">
-                ⚠️ Subscription pricing for your school isn't ready yet. Please contact Elimu Hub support.
+                ⚠️ {unavailable_msg}
             </div>
         """
     else:
@@ -1728,45 +1811,59 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
     """
 
     # Price preview: what every school WOULD be charged under the per-learner
-    # rates below (shown even while the mode is still flat, so the Super Admin
-    # can check the numbers against live schools before switching anything).
+    # rates below, each at ITS OWN category rate or agreed rate (shown even
+    # while the mode is still flat, so the Super Admin can check the numbers
+    # against live schools before switching anything).
     preview_settings = dict(settings, subscription_pricing_mode="per_student")
-    rates_set = settings["subscription_per_student_termly"] > 0 and settings["subscription_per_student_yearly"] > 0
+    rates_set = all(settings[k] > 0 for k in ("subscription_per_student_termly", "subscription_per_student_yearly",
+                                              "private_per_student_termly", "private_per_student_yearly"))
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
-                SELECT sc.id, sc.name, sc.status,
-                    (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id AND (st.status IS NULL OR st.status != 'GRADUATED')) AS learners
-                FROM schools sc WHERE sc.status != 'deactivated' ORDER BY sc.name ASC;
+                SELECT sc.id, sc.name, sc.status, sc.ownership,
+                    (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id AND (st.status IS NULL OR st.status != 'GRADUATED')) AS learners,
+                    bt.custom_per_student_termly, bt.custom_per_student_yearly, bt.custom_minimum_termly, bt.custom_minimum_yearly
+                FROM schools sc LEFT JOIN school_billing_terms bt ON bt.school_id = sc.id
+                WHERE sc.status != 'deactivated' ORDER BY sc.name ASC;
             """)
             preview_schools = cur.fetchall()
-    preview_rows, total_new_termly, total_flat_termly = "", 0, 0
+    preview_rows, total_new_termly, total_flat_termly, unclassified_count = "", 0, 0, 0
+    _src_label = {"public": "public rate", "private": "private rate", "agreed": "agreed rate", "unclassified": "not classified"}
     for sc in preview_schools:
-        q_term = calculate_subscription_amount(preview_settings, sc["learners"], "termly")
-        q_year = calculate_subscription_amount(preview_settings, sc["learners"], "yearly")
+        custom = {k: (float(sc[k]) if sc[k] is not None else None) for k in
+                  ("custom_per_student_termly", "custom_per_student_yearly", "custom_minimum_termly", "custom_minimum_yearly")}
+        pricing = {"ownership": sc["ownership"], "custom": custom if any(v is not None for v in custom.values()) else None}
+        q_term = calculate_subscription_amount(preview_settings, sc["learners"], "termly", pricing)
+        q_year = calculate_subscription_amount(preview_settings, sc["learners"], "yearly", pricing)
+        unclassified = q_term["source"] == "unclassified"
+        unclassified_count += 1 if unclassified else 0
         total_new_termly += q_term["amount"]
         total_flat_termly += settings["subscription_termly_amount"]
         note = " <span class='text-[10px] text-amber-600'>(minimum)</span>" if q_term["minimum_applied"] else ""
+        shown = rates_set and not unclassified
+        cat = {"public": "Public", "private": "Private"}.get(sc["ownership"], "—")
         preview_rows += f"""
-            <tr class="border-b border-slate-100 text-xs">
-                <td class="p-2 font-semibold text-slate-700">{esc(sc['name'])}</td>
+            <tr class="border-b border-slate-100 text-xs {'bg-amber-50' if unclassified else ''}">
+                <td class="p-2 font-semibold text-slate-700"><a href="/superadmin/billing/school/{sc['id']}" class="hover:underline">{esc(sc['name'])}</a></td>
+                <td class="p-2">{cat}<span class="block text-[10px] text-slate-400">{_src_label[q_term['source']]}</span></td>
                 <td class="p-2 text-center">{sc['learners']:,}</td>
-                <td class="p-2 text-right font-bold">{'KES {:,.0f}'.format(q_term['amount']) if rates_set else '—'}{note if rates_set else ''}</td>
-                <td class="p-2 text-right font-bold">{'KES {:,.0f}'.format(q_year['amount']) if rates_set else '—'}</td>
+                <td class="p-2 text-right font-bold">{'KES {:,.0f}'.format(q_term['amount']) if shown else '—'}{note if shown else ''}</td>
+                <td class="p-2 text-right font-bold">{'KES {:,.0f}'.format(q_year['amount']) if shown else '—'}</td>
                 <td class="p-2 text-right text-slate-400">KES {settings['subscription_termly_amount']:,.0f}</td>
             </tr>"""
     preview_html = f"""
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
             <h3 class="text-sm font-black text-slate-800">Price preview — by population</h3>
-            <p class="text-xs text-slate-400">What each school would pay under the per-learner rates above (active learners only; graduated learners are not counted). Nothing is charged differently until you switch the pricing method to "By population" and save.</p>
-            {"" if rates_set else "<p class='text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2'>Enter a per-learner rate for both plans and save to see the preview.</p>"}
+            <p class="text-xs text-slate-400">What each school would pay at its own category rate (active learners only; graduated learners are not counted). Nothing is charged differently until you switch the pricing method to "By population" and save.</p>
+            {"" if rates_set else "<p class='text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2'>Enter a per-learner rate for BOTH public and private schools (term and year) and save to see the preview.</p>"}
+            {f"<p class='text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2'>⚠️ {unclassified_count} school(s) haven't been classified as public or private yet. <a href='/superadmin/billing/school-categories' class='font-bold underline'>Classify them</a> — you can't switch to per-learner billing until every school is classified.</p>" if unclassified_count else ""}
             <div class="overflow-x-auto"><table class="w-full text-left">
                 <thead><tr class="text-[10px] uppercase tracking-wide text-slate-400 border-b">
-                    <th class="p-2">School</th><th class="p-2 text-center">Learners</th><th class="p-2 text-right">Per term</th><th class="p-2 text-right">Per year</th><th class="p-2 text-right">Current flat (term)</th>
+                    <th class="p-2">School</th><th class="p-2">Category</th><th class="p-2 text-center">Learners</th><th class="p-2 text-right">Per term</th><th class="p-2 text-right">Per year</th><th class="p-2 text-right">Current flat (term)</th>
                 </tr></thead>
-                <tbody>{preview_rows or "<tr><td colspan='5' class='p-4 text-center text-slate-400 italic'>No schools yet.</td></tr>"}</tbody>
+                <tbody>{preview_rows or "<tr><td colspan='6' class='p-4 text-center text-slate-400 italic'>No schools yet.</td></tr>"}</tbody>
             </table></div>
-            {f"<p class='text-xs text-slate-500'>If every school paid for one term: <b>KES {total_new_termly:,.0f}</b> by population vs <b>KES {total_flat_termly:,.0f}</b> flat.</p>" if rates_set and preview_schools else ""}
+            {f"<p class='text-xs text-slate-500'>If every classified school paid for one term: <b>KES {total_new_termly:,.0f}</b> by population vs <b>KES {total_flat_termly:,.0f}</b> flat.</p>" if rates_set and preview_schools else ""}
         </div>
     """
 
@@ -1779,6 +1876,7 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
             {revenue_cards}
             <p class="text-xs text-slate-400">These are the only place prices are set in the whole system — every school subscription payment and every teacher's scheme print/download payment uses these amounts.</p>
             <a href="/superadmin/billing/mpesa-diagnostic" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block">🔍 Check M-Pesa environment variables</a>
+            <a href="/superadmin/billing/school-categories" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block ml-4">🏷️ School Categories (public / private) &amp; agreed rates</a>
             {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl'>✅ Saved.</div>" if saved else ""}
             <form method="post" action="/superadmin/billing/settings" class="space-y-4">
                 <div class="border rounded-xl p-4 space-y-2 bg-slate-50">
@@ -1789,23 +1887,48 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
                     </select>
                     <p class="text-[11px] text-slate-400">Population = each school's active learners (graduated learners are not counted). Check the preview below before switching.</p>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Per learner — Per Term (KES)</label>
-                        <input type="number" step="0.01" min="0" name="subscription_per_student_termly" value="{settings['subscription_per_student_termly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                <div class="border rounded-xl p-4 space-y-3">
+                    <h3 class="text-sm font-black text-slate-800">🏛️ Public schools — per learner</h3>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Per learner — Per Term (KES)</label>
+                            <input type="number" step="0.01" min="0" name="subscription_per_student_termly" value="{settings['subscription_per_student_termly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Per learner — Per Year (KES)</label>
+                            <input type="number" step="0.01" min="0" name="subscription_per_student_yearly" value="{settings['subscription_per_student_yearly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Minimum fee — Per Term (KES)</label>
+                            <input type="number" step="1" min="0" name="subscription_minimum_termly" value="{settings['subscription_minimum_termly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Minimum fee — Per Year (KES)</label>
+                            <input type="number" step="1" min="0" name="subscription_minimum_yearly" value="{settings['subscription_minimum_yearly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
                     </div>
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Per learner — Per Year (KES)</label>
-                        <input type="number" step="0.01" min="0" name="subscription_per_student_yearly" value="{settings['subscription_per_student_yearly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                </div>
+                <div class="border rounded-xl p-4 space-y-3">
+                    <h3 class="text-sm font-black text-slate-800">🏫 Private schools — default per learner</h3>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Per learner — Per Term (KES)</label>
+                            <input type="number" step="0.01" min="0" name="private_per_student_termly" value="{settings['private_per_student_termly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Per learner — Per Year (KES)</label>
+                            <input type="number" step="0.01" min="0" name="private_per_student_yearly" value="{settings['private_per_student_yearly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Minimum fee — Per Term (KES)</label>
+                            <input type="number" step="1" min="0" name="private_minimum_termly" value="{settings['private_minimum_termly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
+                        <div>
+                            <label class="text-xs font-bold text-slate-500">Minimum fee — Per Year (KES)</label>
+                            <input type="number" step="1" min="0" name="private_minimum_yearly" value="{settings['private_minimum_yearly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
+                        </div>
                     </div>
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Minimum fee — Per Term (KES)</label>
-                        <input type="number" step="1" min="0" name="subscription_minimum_termly" value="{settings['subscription_minimum_termly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
-                    </div>
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Minimum fee — Per Year (KES)</label>
-                        <input type="number" step="1" min="0" name="subscription_minimum_yearly" value="{settings['subscription_minimum_yearly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white">
-                    </div>
+                    <p class="text-[11px] text-slate-400">These apply to every private school. To give one private school its own agreed rate, open it from <a href="/superadmin/billing/school-categories" class="text-indigo-700 font-bold">School Categories</a> and use <b>Terms</b>.</p>
                 </div>
                 <div class="grid grid-cols-2 gap-3 border-t pt-4">
                     <div>
@@ -1843,6 +1966,10 @@ def superadmin_billing_settings_save(
     subscription_per_student_yearly: str = Form(""),
     subscription_minimum_termly: str = Form(""),
     subscription_minimum_yearly: str = Form(""),
+    private_per_student_termly: str = Form(""),
+    private_per_student_yearly: str = Form(""),
+    private_minimum_termly: str = Form(""),
+    private_minimum_yearly: str = Form(""),
 ):
     auth_error = require_superadmin_session(request)
     if auth_error:
@@ -1874,12 +2001,25 @@ def superadmin_billing_settings_save(
     per_student_yearly = _money("Per-learner year rate", subscription_per_student_yearly, current["subscription_per_student_yearly"])
     minimum_termly = _money("Per-term minimum fee", subscription_minimum_termly, current["subscription_minimum_termly"])
     minimum_yearly = _money("Per-year minimum fee", subscription_minimum_yearly, current["subscription_minimum_yearly"])
+    private_termly = _money("Private per-learner term rate", private_per_student_termly, current["private_per_student_termly"])
+    private_yearly = _money("Private per-learner year rate", private_per_student_yearly, current["private_per_student_yearly"])
+    private_min_termly = _money("Private per-term minimum fee", private_minimum_termly, current["private_minimum_termly"])
+    private_min_yearly = _money("Private per-year minimum fee", private_minimum_yearly, current["private_minimum_yearly"])
 
     mode = (subscription_pricing_mode or "").strip() or current["subscription_pricing_mode"]
     if mode not in ("flat", "per_student"):
         raise HTTPException(status_code=400, detail="Unknown pricing method.")
-    if mode == "per_student" and (per_student_termly <= 0 or per_student_yearly <= 0):
-        raise HTTPException(status_code=400, detail="Set a per-learner rate for both Per Term and Per Year before switching to population-based pricing.")
+    if mode == "per_student" and (per_student_termly <= 0 or per_student_yearly <= 0 or private_termly <= 0 or private_yearly <= 0):
+        raise HTTPException(status_code=400, detail="Set a per-learner rate (Per Term and Per Year) for BOTH public and private schools before switching to population-based pricing.")
+    if mode == "per_student":
+        # A school with no category can't be priced, and would be unable to
+        # pay. Refuse the switch until every live school is classified.
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM schools WHERE status != 'deactivated' AND ownership IS NULL;")
+                unclassified = cur.fetchone()[0]
+        if unclassified:
+            raise HTTPException(status_code=400, detail=f"{unclassified} school(s) haven't been classified as public or private yet. Classify them on the School Categories page first, then switch.")
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
@@ -1893,13 +2033,312 @@ def superadmin_billing_settings_save(
                     subscription_per_student_yearly = %s,
                     subscription_minimum_termly = %s,
                     subscription_minimum_yearly = %s,
+                    private_per_student_termly = %s,
+                    private_per_student_yearly = %s,
+                    private_minimum_termly = %s,
+                    private_minimum_yearly = %s,
                     updated_at = NOW()
                 WHERE id = 1;
             """, (subscription_termly_amount, subscription_yearly_amount, scheme_print_amount,
-                  mode, per_student_termly, per_student_yearly, minimum_termly, minimum_yearly))
+                  mode, per_student_termly, per_student_yearly, minimum_termly, minimum_yearly,
+                  private_termly, private_yearly, private_min_termly, private_min_yearly))
             conn.commit()
 
     return RedirectResponse(url="/superadmin/billing/settings?saved=1", status_code=303)
+
+
+# ---------------------------------------------------------------------
+# Public / private school categories and agreed rates (Super Admin only).
+#
+# The category is declared when a school registers, but only a SUPER ADMIN
+# can change it afterwards — otherwise a school could simply pick the cheaper
+# rate. A category isn't "confirmed" until a super admin ticks it here.
+# ---------------------------------------------------------------------
+def _billing_audit(cur, request, school_id, action, details):
+    """Audit entry in a savepoint, so a logging hiccup can never undo the
+    real change."""
+    try:
+        cur.execute("SAVEPOINT billing_audit_sp;")
+        user_id = request.cookies.get("session_user_id")
+        label = None
+        if user_id:
+            cur.execute("SELECT full_name, email FROM users WHERE id = %s;", (user_id,))
+            row = cur.fetchone()
+            if row:
+                label = (row["full_name"] or row["email"]) if isinstance(row, dict) else (row[0] or row[1])
+        cur.execute("INSERT INTO audit_log (school_id, user_id, actor_label, action, details) VALUES (%s, %s, %s, %s, %s);",
+                    (school_id, user_id, label, action, details))
+        cur.execute("RELEASE SAVEPOINT billing_audit_sp;")
+    except Exception:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT billing_audit_sp;")
+            cur.execute("RELEASE SAVEPOINT billing_audit_sp;")
+        except Exception:
+            pass
+
+
+@router.get("/superadmin/billing/school-categories", response_class=HTMLResponse)
+def superadmin_school_categories_page(request: Request, saved: str = None):
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT sc.id, sc.name, sc.status, sc.ownership, sc.ownership_confirmed_at,
+                    (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id AND (st.status IS NULL OR st.status != 'GRADUATED')) AS learners,
+                    (bt.school_id IS NOT NULL) AS has_terms
+                FROM schools sc LEFT JOIN school_billing_terms bt ON bt.school_id = sc.id
+                WHERE sc.status != 'deactivated'
+                ORDER BY (sc.ownership IS NULL) DESC, sc.name ASC;
+            """)
+            schools = cur.fetchall()
+    unset = sum(1 for s in schools if not s["ownership"])
+    unconfirmed = sum(1 for s in schools if s["ownership"] and not s["ownership_confirmed_at"])
+    rows = "".join(f"""
+        <tr class="border-b border-slate-100 text-xs {'bg-amber-50' if not s['ownership'] else ''}">
+            <td class="p-2 font-semibold text-slate-700">{esc(s['name'])}<span class="block text-[10px] text-slate-400">{s['learners']:,} learner(s)</span></td>
+            <td class="p-2">
+                <select name="own_{s['id']}" class="border rounded-lg p-1.5 bg-white text-xs">
+                    <option value="" {'selected' if not s['ownership'] else ''}>— Not set —</option>
+                    <option value="public" {'selected' if s['ownership'] == 'public' else ''}>Public</option>
+                    <option value="private" {'selected' if s['ownership'] == 'private' else ''}>Private</option>
+                </select>
+            </td>
+            <td class="p-2"><label class="text-[11px] text-slate-600 flex items-center gap-1"><input type="checkbox" name="conf_{s['id']}" {'checked' if s['ownership_confirmed_at'] else ''}> Confirmed</label>
+                {"<span class='block text-[10px] text-amber-700'>declared at registration, not confirmed</span>" if s['ownership'] and not s['ownership_confirmed_at'] else ""}</td>
+            <td class="p-2 text-xs"><a href="/superadmin/billing/school/{s['id']}" class="text-indigo-700 font-bold hover:underline">Terms →</a>{" <span class='text-[10px] bg-indigo-100 text-indigo-700 rounded-full px-2 py-0.5 ml-1'>agreed rate</span>" if s['has_terms'] and s['ownership'] == 'private' else ""}</td>
+        </tr>""" for s in schools) or "<tr><td colspan='4' class='p-6 text-center text-slate-400 text-xs'>No schools yet.</td></tr>"
+    body = f"""
+        <a href="/superadmin/billing/settings" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Billing Settings</a>
+        <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4">
+            <h2 class="text-lg font-black text-slate-800">🏷️ School Categories</h2>
+            <p class="text-xs text-slate-500">Each school is billed at its category's per-learner rate. A school's category is declared at registration; only you can change it. Tick <b>Confirmed</b> once you have checked that the category is right.</p>
+            {f"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl'>✅ Saved — {esc(saved)} school(s) updated.</div>" if saved else ""}
+            {f"<div class='bg-amber-50 border border-amber-200 text-amber-800 text-xs px-4 py-2 rounded-xl'>⚠️ {unset} school(s) have no category yet. Per-learner billing can't be switched on until every school is classified.</div>" if unset else ""}
+            {f"<div class='bg-slate-50 border border-slate-200 text-slate-600 text-xs px-4 py-2 rounded-xl'>{unconfirmed} school(s) declared a category at registration that you haven't confirmed yet.</div>" if unconfirmed else ""}
+            <form method="post" action="/superadmin/billing/school-categories" onsubmit="var b=this.querySelector('button[type=submit]'); b.disabled=true; b.textContent='Saving…';">
+                <div class="overflow-x-auto"><table class="w-full text-left">
+                    <thead><tr class="text-[10px] uppercase tracking-wide text-slate-400 border-b"><th class="p-2">School</th><th class="p-2">Category</th><th class="p-2">Check</th><th class="p-2">Agreed rate</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table></div>
+                <button type="submit" class="mt-4 w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition">Save Categories</button>
+            </form>
+        </div>
+    """
+    return _page_shell("School Categories", body, wide=True)
+
+
+@router.post("/superadmin/billing/school-categories")
+async def superadmin_school_categories_save(request: Request):
+    """All-or-nothing: one invalid value means nothing is saved."""
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    form = await request.form()
+    wanted, confirm = {}, {}
+    for key in form.keys():
+        if key.startswith("own_") and key[4:].isdigit():
+            wanted[int(key[4:])] = (form.get(key) or "").strip().lower()
+        elif key.startswith("conf_") and key[5:].isdigit():
+            confirm[int(key[5:])] = True
+    for sid, val in wanted.items():
+        if val not in ("", "public", "private"):
+            raise HTTPException(status_code=400, detail="Unknown category. Nothing was saved.")
+
+    settings = get_billing_settings()
+    changed = 0
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, name, ownership, ownership_confirmed_at FROM schools WHERE id = ANY(%s);", (list(wanted.keys()) or [0],))
+            current = {r["id"]: r for r in cur.fetchall()}
+            updates = []
+            for sid, val in wanted.items():
+                row = current.get(sid)
+                if not row:
+                    continue
+                new_own = val or None
+                want_conf = bool(confirm.get(sid)) and new_own is not None
+                had_conf = row["ownership_confirmed_at"] is not None
+                if new_own == row["ownership"] and want_conf == had_conf:
+                    continue
+                if settings["subscription_pricing_mode"] == "per_student" and new_own is None and row["ownership"] is not None:
+                    raise HTTPException(status_code=400, detail=f"{row['name']}: a school can't be un-classified while per-learner billing is on. Nothing was saved.")
+                updates.append((sid, row, new_own, want_conf))
+            for sid, row, new_own, want_conf in updates:
+                cur.execute("UPDATE schools SET ownership = %s, ownership_confirmed_at = " + ("NOW()" if want_conf else "NULL") + " WHERE id = %s;", (new_own, sid))
+            changed = len(updates)
+            conn.commit()
+            for sid, row, new_own, want_conf in updates:
+                _billing_audit(cur, request, sid, "billing_category_set",
+                               f"Category {row['ownership'] or 'not set'} -> {new_own or 'not set'}{' (confirmed)' if want_conf else ' (not confirmed)'}")
+            if updates:
+                conn.commit()
+    return RedirectResponse(url=f"/superadmin/billing/school-categories?saved={changed}", status_code=303)
+
+
+@router.get("/superadmin/billing/school/{school_id}", response_class=HTMLResponse)
+def superadmin_school_terms_page(school_id: int, request: Request, saved: str = None):
+    """One school's category, what it is charged, and (private schools only)
+    an agreed rate that replaces the private default."""
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    settings = get_billing_settings()
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, name, ownership, ownership_confirmed_at FROM schools WHERE id = %s;", (school_id,))
+            school = cur.fetchone()
+            if not school:
+                raise HTTPException(status_code=404, detail="School not found.")
+            learners = count_billable_students(cur, school_id)
+            pricing = get_school_pricing(cur, school_id)
+            cur.execute("SELECT note, updated_at FROM school_billing_terms WHERE school_id = %s;", (school_id,))
+            terms_row = cur.fetchone()
+
+    preview_settings = dict(settings, subscription_pricing_mode="per_student")
+    _label = {"public": "Public school rate", "private": "Private school default", "agreed": "Agreed rate", "unclassified": "Not classified"}
+    plan_rows = ""
+    for plan, name in (("termly", "Per Term"), ("yearly", "Per Year")):
+        q = calculate_subscription_amount(preview_settings, learners, plan, pricing)
+        ready = q["source"] != "unclassified" and q["amount"] > 0
+        plan_rows += f"""
+            <tr class="border-b text-xs">
+                <td class="p-2 font-semibold">{name}</td>
+                <td class="p-2 text-right">{'KES {:,.2f}'.format(q['rate']) if q['rate'] is not None else '—'}</td>
+                <td class="p-2 text-right">{'KES {:,.0f}'.format(q['minimum']) if q['minimum'] is not None else '—'}</td>
+                <td class="p-2">{_label[q['source']]}</td>
+                <td class="p-2 text-right font-bold">{'KES {:,.0f}'.format(q['amount']) if ready else '—'}</td>
+            </tr>"""
+    custom = pricing["custom"] or {}
+    def _v(key, fmt):
+        v = custom.get(key)
+        return "" if v is None else fmt % v
+    is_private = school["ownership"] == "private"
+    cat = {"public": "Public", "private": "Private"}.get(school["ownership"], "Not set")
+    clear_html = ""
+    if pricing["custom"]:
+        clear_html = f"<form method='post' action='/superadmin/billing/school/{school_id}/terms/clear' onsubmit=\"return confirm('Remove the agreed rate? This school goes back to the private-school default.');\"><button type='submit' class='w-full bg-white border border-rose-200 text-rose-700 py-2 rounded-xl text-xs font-bold'>Remove agreed rate</button></form>"
+    if is_private:
+        terms_form = f"""
+            <form method="post" action="/superadmin/billing/school/{school_id}/terms" class="space-y-3 border-t pt-4">
+                <h3 class="text-sm font-black text-slate-800">🤝 Agreed rate for this school</h3>
+                <p class="text-xs text-slate-500">Leave a box empty to use the private-school default for that figure. Only filled boxes replace the default.</p>
+                <div class="grid grid-cols-2 gap-3">
+                    <div><label class="text-xs font-bold text-slate-500">Per learner — Per Term (KES)</label>
+                        <input type="number" step="0.01" min="0" name="custom_per_student_termly" value="{_v('custom_per_student_termly', '%.2f')}" placeholder="default {settings['private_per_student_termly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white"></div>
+                    <div><label class="text-xs font-bold text-slate-500">Per learner — Per Year (KES)</label>
+                        <input type="number" step="0.01" min="0" name="custom_per_student_yearly" value="{_v('custom_per_student_yearly', '%.2f')}" placeholder="default {settings['private_per_student_yearly']:.2f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white"></div>
+                    <div><label class="text-xs font-bold text-slate-500">Minimum fee — Per Term (KES)</label>
+                        <input type="number" step="1" min="0" name="custom_minimum_termly" value="{_v('custom_minimum_termly', '%.0f')}" placeholder="default {settings['private_minimum_termly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white"></div>
+                    <div><label class="text-xs font-bold text-slate-500">Minimum fee — Per Year (KES)</label>
+                        <input type="number" step="1" min="0" name="custom_minimum_yearly" value="{_v('custom_minimum_yearly', '%.0f')}" placeholder="default {settings['private_minimum_yearly']:.0f}" class="w-full p-2.5 border rounded-lg mt-1 bg-white"></div>
+                </div>
+                <div><label class="text-xs font-bold text-slate-500">Note (who agreed it, when)</label>
+                    <input type="text" name="note" maxlength="300" value="{esc((terms_row or {}).get('note') or '')}" placeholder="e.g. Agreed with the director, 12 Jan 2027" class="w-full p-2.5 border rounded-lg mt-1 bg-white"></div>
+                <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition">Save Agreed Rate</button>
+            </form>
+            {clear_html}
+        """
+    else:
+        terms_form = f"""<p class="text-xs text-slate-500 border-t pt-4">Agreed rates can only be set for <b>private</b> schools. This school is {esc(cat.lower())}. Change its category on the <a href="/superadmin/billing/school-categories" class="text-indigo-700 font-bold">School Categories</a> page.</p>"""
+    body = f"""
+        <a href="/superadmin/billing/school-categories" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to School Categories</a>
+        <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4">
+            <div>
+                <h2 class="text-lg font-black text-slate-800">{esc(school['name'])}</h2>
+                <p class="text-xs text-slate-500">Category: <b>{cat}</b>{" · confirmed" if school['ownership_confirmed_at'] else (" · <span class='text-amber-700'>not confirmed</span>" if school['ownership'] else "")} · {learners:,} active learner(s)</p>
+            </div>
+            {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl'>✅ Saved.</div>" if saved else ""}
+            <div class="overflow-x-auto"><table class="w-full text-left">
+                <thead><tr class="text-[10px] uppercase tracking-wide text-slate-400 border-b"><th class="p-2">Plan</th><th class="p-2 text-right">Per learner</th><th class="p-2 text-right">Minimum</th><th class="p-2">Basis</th><th class="p-2 text-right">Charge today</th></tr></thead>
+                <tbody>{plan_rows}</tbody>
+            </table></div>
+            {"<p class='text-[11px] text-slate-400'>Shown as it would be charged under per-learner billing. " + ("Per-learner billing is on." if settings['subscription_pricing_mode'] == 'per_student' else "Per-learner billing is not switched on yet, so this school is still charged the flat rate.") + "</p>"}
+            {terms_form}
+        </div>
+    """
+    return _page_shell("School Billing Terms", body, wide=True)
+
+
+@router.post("/superadmin/billing/school/{school_id}/terms")
+def superadmin_school_terms_save(
+    school_id: int, request: Request,
+    custom_per_student_termly: str = Form(""), custom_per_student_yearly: str = Form(""),
+    custom_minimum_termly: str = Form(""), custom_minimum_yearly: str = Form(""),
+    note: str = Form(""),
+):
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+
+    def _opt(label, raw, must_be_positive):
+        raw = (raw or "").strip()
+        if raw == "":
+            return None
+        try:
+            v = Decimal(raw)
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"{label} must be a number.")
+        if not v.is_finite() or v < 0 or (must_be_positive and v == 0):
+            raise HTTPException(status_code=400, detail=f"{label} must be more than 0." if must_be_positive else f"{label} cannot be negative.")
+        if v > 100000:
+            raise HTTPException(status_code=400, detail=f"{label} looks far too large — check for a typo.")
+        return v.quantize(Decimal("0.01"))
+
+    vals = (
+        _opt("Per-learner term rate", custom_per_student_termly, True),
+        _opt("Per-learner year rate", custom_per_student_yearly, True),
+        _opt("Per-term minimum fee", custom_minimum_termly, False),
+        _opt("Per-year minimum fee", custom_minimum_yearly, False),
+    )
+    if all(v is None for v in vals):
+        raise HTTPException(status_code=400, detail="Enter at least one agreed figure, or use 'Remove agreed rate'.")
+    note = (note or "").strip()[:300]
+
+    viewer = get_current_session_user(request)
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT name, ownership FROM schools WHERE id = %s;", (school_id,))
+            school = cur.fetchone()
+            if not school:
+                raise HTTPException(status_code=404, detail="School not found.")
+            if school["ownership"] != "private":
+                raise HTTPException(status_code=400, detail="Agreed rates can only be set for private schools.")
+            cur.execute("""
+                INSERT INTO school_billing_terms
+                    (school_id, custom_per_student_termly, custom_per_student_yearly, custom_minimum_termly, custom_minimum_yearly, note, updated_by_user_id, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                ON CONFLICT (school_id) DO UPDATE SET
+                    custom_per_student_termly = EXCLUDED.custom_per_student_termly,
+                    custom_per_student_yearly = EXCLUDED.custom_per_student_yearly,
+                    custom_minimum_termly = EXCLUDED.custom_minimum_termly,
+                    custom_minimum_yearly = EXCLUDED.custom_minimum_yearly,
+                    note = EXCLUDED.note,
+                    updated_by_user_id = EXCLUDED.updated_by_user_id,
+                    updated_at = NOW();
+            """, (school_id, *vals, note or None, viewer["id"] if viewer else None))
+            conn.commit()
+            shown = ", ".join(f"{lbl} {v}" for lbl, v in zip(("term rate", "year rate", "term min", "year min"), vals) if v is not None)
+            _billing_audit(cur, request, school_id, "billing_terms_set", f"Agreed rate set: {shown}" + (f" — {note}" if note else ""))
+            conn.commit()
+    return RedirectResponse(url=f"/superadmin/billing/school/{school_id}?saved=1", status_code=303)
+
+
+@router.post("/superadmin/billing/school/{school_id}/terms/clear")
+def superadmin_school_terms_clear(school_id: int, request: Request):
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("DELETE FROM school_billing_terms WHERE school_id = %s;", (school_id,))
+            removed = cur.rowcount
+            conn.commit()
+            if removed:
+                _billing_audit(cur, request, school_id, "billing_terms_removed", "Agreed rate removed — back to the private-school default")
+                conn.commit()
+    return RedirectResponse(url=f"/superadmin/billing/school/{school_id}?saved=1", status_code=303)
 
 
 def is_school_subscription_active(school_id: int) -> bool:
