@@ -1407,6 +1407,10 @@ from mpesa_routes import router as mpesa_router, bootstrap_mpesa_schema, BILLING
 bootstrap_mpesa_schema()
 app.include_router(mpesa_router)
 
+# --- Equity Bank (Jenga) payments, alongside M-Pesa (see jenga_routes.py) ---
+from jenga_routes import router as jenga_router
+app.include_router(jenga_router)
+
 # --- Student Portal (extracted to its own file — see student_portal_routes.py) ---
 # No separate bootstrap function needed — its schema additions are just
 # new columns on the existing students table, already handled inside

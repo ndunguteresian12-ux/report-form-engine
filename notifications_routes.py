@@ -988,7 +988,8 @@ def sms_wallet_page(school_id: int, request: Request):
         </tr>""" for t in txs)
 
     try:
-        from mpesa_routes import BILLING_ENFORCED as online_topup_live
+        from mpesa_routes import BILLING_ENFORCED, DARAJA_ENABLED
+        online_topup_live = BILLING_ENFORCED and DARAJA_ENABLED
     except Exception:
         online_topup_live = False
     viewer = get_current_session_user(request)
@@ -1003,6 +1004,8 @@ def sms_wallet_page(school_id: int, request: Request):
                 </form>"""
     else:
         topup_html = ""
+    from jenga_routes import jenga_form_html
+    topup_html += jenga_form_html(school_id, "sms_topup", viewer, default_amount=1000, min_amount=50)
 
     support_bits = [x for x in ((os.getenv("SUPPORT_PHONE") or "").strip(), (os.getenv("SUPPORT_EMAIL") or "").strip()) if x]
     contact = " · ".join(esc(x) for x in support_bits) or "Elimu Hub support"
