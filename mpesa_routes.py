@@ -53,6 +53,7 @@ Environment variables (set these on Render):
 
 import os
 import re
+import json
 import hmac
 import csv
 import io
@@ -100,6 +101,10 @@ SUBSCRIPTION_PLAN_LABELS = {
 # once real Daraja production credentials are in place — until then,
 # every paywall in this module is bypassed and everything stays free.
 BILLING_ENFORCED = (os.getenv("MPESA_BILLING_ENFORCED") or "false").strip().lower() == "true"
+# Set MPESA_DARAJA_ENABLED=false to hide the direct-Safaricom "Pay with M-Pesa"
+# forms (e.g. while you have no Till yet and take M-Pesa through Jenga instead).
+# Default is true, so nothing changes unless you set it.
+DARAJA_ENABLED = (os.getenv("MPESA_DARAJA_ENABLED") or "true").strip().lower() != "false"
 
 # --- Daraja config ---
 MPESA_ENV = (os.getenv("MPESA_ENV") or "sandbox").strip().lower()
@@ -107,6 +112,9 @@ MPESA_CONSUMER_KEY = (os.getenv("MPESA_CONSUMER_KEY") or "").strip()
 MPESA_CONSUMER_SECRET = (os.getenv("MPESA_CONSUMER_SECRET") or "").strip()
 MPESA_SHORTCODE = (os.getenv("MPESA_SHORTCODE") or "174379").strip()
 MPESA_PASSKEY = (os.getenv("MPESA_PASSKEY") or "").strip()
+# Set this ONLY for a Buy Goods Till. MPESA_SHORTCODE is then the store / head
+# office number Safaricom gave with the passkey. Leave empty for a Paybill.
+MPESA_TILL_NUMBER = (os.getenv("MPESA_TILL_NUMBER") or "").strip()
 MPESA_CALLBACK_URL = (os.getenv("MPESA_CALLBACK_URL") or "").strip()
 MPESA_CALLBACK_SECRET = (os.getenv("MPESA_CALLBACK_SECRET") or "").strip()
 
@@ -222,6 +230,18 @@ def bootstrap_mpesa_schema():
             # before this feature existed.
             cur.execute("ALTER TABLE mpesa_transactions ADD COLUMN IF NOT EXISTS student_count INTEGER;")
             cur.execute("ALTER TABLE mpesa_transactions ADD COLUMN IF NOT EXISTS unit_rate NUMERIC(10, 2);")
+            # Which gateway took the payment: 'mpesa' (every existing row) or 'jenga'.
+            cur.execute("ALTER TABLE mpesa_transactions ADD COLUMN IF NOT EXISTS provider VARCHAR(20) NOT NULL DEFAULT 'mpesa';")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS jenga_ipn_log (
+                    id SERIAL PRIMARY KEY,
+                    order_reference VARCHAR(100),
+                    bank_reference VARCHAR(100),
+                    outcome VARCHAR(80) NOT NULL,
+                    payload TEXT,
+                    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+                );
+            """)
 
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS scheme_print_unlocks (
@@ -268,6 +288,8 @@ def bootstrap_mpesa_schema():
                     issued_at TIMESTAMP NOT NULL
                 );
             """)
+            # NULL on older receipts, which were all M-Pesa.
+            cur.execute("ALTER TABLE payment_receipts ADD COLUMN IF NOT EXISTS payment_method VARCHAR(60);")
             cur.execute("CREATE SEQUENCE IF NOT EXISTS payment_receipts_id_seq;")
             cur.execute("ALTER TABLE payment_receipts ALTER COLUMN id SET DEFAULT nextval('payment_receipts_id_seq');")
             cur.execute("ALTER SEQUENCE payment_receipts_id_seq OWNED BY payment_receipts.id;")
@@ -457,10 +479,10 @@ def _initiate_stk_push(phone: str, amount: int, account_reference: str, transact
         "BusinessShortCode": MPESA_SHORTCODE,
         "Password": password,
         "Timestamp": timestamp,
-        "TransactionType": "CustomerPayBillOnline",
+        "TransactionType": "CustomerBuyGoodsOnline" if MPESA_TILL_NUMBER else "CustomerPayBillOnline",
         "Amount": int(amount),
         "PartyA": phone,
-        "PartyB": MPESA_SHORTCODE,
+        "PartyB": MPESA_TILL_NUMBER or MPESA_SHORTCODE,
         "PhoneNumber": phone,
         "CallBackURL": MPESA_CALLBACK_URL,
         "AccountReference": account_reference[:12],
@@ -571,6 +593,18 @@ def subscription_billing_page(school_id: int, request: Request):
             </form>
         """
 
+    from jenga_routes import jenga_form_html
+    if BILLING_ENFORCED and not pricing_unavailable and not DARAJA_ENABLED:
+        payment_section = ""
+    if not pricing_unavailable:
+        payment_section += jenga_form_html(school_id, "subscription", viewer, quotes=quotes)
+    if BILLING_ENFORCED and not pricing_unavailable and not payment_section.strip():
+        payment_section = """
+            <div class="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-4 py-3 rounded-xl">
+                ⚠️ Online payment isn't available right now. Please contact support.
+            </div>
+        """
+
     body = f"""
         <a href="{get_dashboard_url(request, school_id)}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Dashboard</a>
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4">
@@ -589,7 +623,7 @@ async def subscription_billing_pay(school_id: int, request: Request, plan: str =
     if auth_error:
         return auth_error
 
-    if not BILLING_ENFORCED:
+    if not (BILLING_ENFORCED and DARAJA_ENABLED):
         raise HTTPException(status_code=403, detail="Subscriptions aren't live yet.")
 
     if plan not in SUBSCRIPTION_PLAN_DAYS:
@@ -674,6 +708,9 @@ def staff_wallet_page(school_id: int, request: Request):
     balance = get_wallet_balance(viewer['id'])
     price = get_billing_settings()["scheme_print_amount"]
 
+    from jenga_routes import jenga_form_html
+    jenga_html = jenga_form_html(school_id, "wallet_topup", viewer, default_amount=max(int(price * 5), 100))
+
     if not BILLING_ENFORCED:
         body = f"""
             <a href="/staff/dashboard/{school_id}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Dashboard</a>
@@ -682,19 +719,12 @@ def staff_wallet_page(school_id: int, request: Request):
                 <div class="bg-slate-50 border border-slate-200 text-slate-600 text-xs px-4 py-3 rounded-xl">
                     💳 Scheme print/download charges aren't live yet — every scheme is free to print and download for now. Check back soon.
                 </div>
+                {jenga_html}
             </div>
         """
         return _page_shell("My Wallet", body)
 
-    body = f"""
-        <a href="/staff/dashboard/{school_id}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Dashboard</a>
-        <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4">
-            <h2 class="text-lg font-black text-slate-800">My Wallet</h2>
-            <div class="bg-gradient-to-br from-emerald-50 to-white border border-emerald-100 rounded-xl p-4">
-                <p class="text-[10px] text-emerald-700 font-bold uppercase tracking-wide">Current Balance</p>
-                <p class="text-2xl font-black text-slate-900">KES {balance:,.2f}</p>
-            </div>
-            <p class="text-xs text-slate-400">Each scheme of work costs KES {price:,.0f} to print/download, deducted from this balance the moment you unlock it — no extra M-Pesa prompt needed once you've topped up.</p>
+    safaricom_form = f"""
             <form method="post" action="/staff/wallet/{school_id}/topup" class="space-y-3">
                 <div>
                     <label class="text-xs font-bold text-slate-500">M-Pesa phone number</label>
@@ -706,6 +736,19 @@ def staff_wallet_page(school_id: int, request: Request):
                 </div>
                 <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition">🚀 Top Up with M-Pesa</button>
             </form>
+    """ if DARAJA_ENABLED else ""
+
+    body = f"""
+        <a href="/staff/dashboard/{school_id}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Dashboard</a>
+        <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4">
+            <h2 class="text-lg font-black text-slate-800">My Wallet</h2>
+            <div class="bg-gradient-to-br from-emerald-50 to-white border border-emerald-100 rounded-xl p-4">
+                <p class="text-[10px] text-emerald-700 font-bold uppercase tracking-wide">Current Balance</p>
+                <p class="text-2xl font-black text-slate-900">KES {balance:,.2f}</p>
+            </div>
+            <p class="text-xs text-slate-400">Each scheme of work costs KES {price:,.0f} to print/download, deducted from this balance the moment you unlock it — no extra M-Pesa prompt needed once you've topped up.</p>
+            {safaricom_form}
+            {jenga_html}
         </div>
     """
     return _page_shell("My Wallet", body)
@@ -717,7 +760,7 @@ async def staff_wallet_topup(school_id: int, request: Request, phone_number: str
     if auth_error:
         return auth_error
 
-    if not BILLING_ENFORCED:
+    if not (BILLING_ENFORCED and DARAJA_ENABLED):
         raise HTTPException(status_code=403, detail="Wallet top-ups aren't live yet.")
 
     viewer = get_current_session_user(request)
@@ -792,7 +835,7 @@ async def sms_wallet_topup(school_id: int, request: Request, phone_number: str =
     if auth_error:
         return auth_error
 
-    if not BILLING_ENFORCED:
+    if not (BILLING_ENFORCED and DARAJA_ENABLED):
         raise HTTPException(status_code=403, detail="Online SMS top-ups aren't live yet.")
 
     viewer = get_current_session_user(request)
@@ -962,15 +1005,21 @@ def scheme_print_unlock_from_wallet(school_id: int, copy_id: int, request: Reque
 @router.get("/billing/status/{checkout_request_id}", response_class=HTMLResponse)
 def billing_status_page(checkout_request_id: str, request: Request):
     """A small polling page — checks /api/v1/mpesa/status every 3s until
-    Safaricom's callback has landed, then redirects to the right place."""
+    Safaricom's callback has landed, then redirects to the right place.
+    Equity (Jenga) payments use the same page and wait for Jenga's IPN."""
+    heading, hint = "Check your phone", "Enter your M-Pesa PIN on the prompt sent to your phone to complete this payment."
+    if re.fullmatch(r"EHM[0-9A-F]{16}", checkout_request_id):
+        heading, hint = "Check your phone", "Enter your M-Pesa PIN on the prompt sent to your phone. If you have already paid, do not pay again — your account updates as soon as the confirmation arrives."
+    elif re.fullmatch(r"EH[0-9A-F]{16}", checkout_request_id):
+        heading, hint = "Confirming your payment", "Waiting for Equity to confirm. If you have paid, do not pay again — your account updates as soon as the confirmation arrives."
     body = f"""
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3 text-center" id="statusBox">
-            <h2 class="text-lg font-black text-slate-800">Check your phone</h2>
-            <p class="text-sm text-slate-500">Enter your M-Pesa PIN on the prompt sent to your phone to complete this payment.</p>
+            <h2 class="text-lg font-black text-slate-800">{heading}</h2>
+            <p class="text-sm text-slate-500">{hint}</p>
             <div class="text-xs text-slate-400 animate-pulse">Waiting for confirmation…</div>
         </div>
         <script>
-        const checkoutId = {checkout_request_id!r};
+        const checkoutId = {json.dumps(checkout_request_id).replace("<", "")};
         async function poll() {{
             try {{
                 const res = await fetch(`/api/v1/mpesa/status/${{checkoutId}}`);
@@ -1118,6 +1167,13 @@ def _issue_receipt(cur, txn: dict, mpesa_receipt_number):
         if row and row["subscription_expires_at"]:
             period_note = f"Subscription active until {row['subscription_expires_at']:%d %b %Y}"
 
+    if txn.get("provider") == "jenga":
+        payment_method = "M-Pesa (via Equity Jenga)" if str(txn.get("checkout_request_id") or "").startswith("EHM") else "Equity Bank (Jenga)"
+    elif MPESA_TILL_NUMBER:
+        payment_method = f"M-Pesa (Till {MPESA_TILL_NUMBER})"
+    else:
+        payment_method = f"M-Pesa (Paybill {MPESA_SHORTCODE})"
+
     issued_at = _eat_now()
     cur.execute("SELECT nextval(pg_get_serial_sequence('payment_receipts', 'id')) AS id;")
     receipt_id = cur.fetchone()["id"]
@@ -1125,19 +1181,19 @@ def _issue_receipt(cur, txn: dict, mpesa_receipt_number):
     cur.execute("""
         INSERT INTO payment_receipts
             (id, receipt_number, transaction_id, school_id, user_id, purpose, payer_name, payer_email,
-             payer_phone, description, period_note, amount, mpesa_receipt_number, issued_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             payer_phone, description, period_note, amount, mpesa_receipt_number, issued_at, payment_method)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (transaction_id) DO NOTHING
         RETURNING id;
     """, (receipt_id, receipt_number, txn["id"], txn["school_id"], txn.get("initiated_by_user_id"), purpose, payer_name, payer_email,
-          txn["phone_number"], description, period_note, txn["amount"], mpesa_receipt_number, issued_at))
+          txn["phone_number"], description, period_note, txn["amount"], mpesa_receipt_number, issued_at, payment_method))
     if cur.fetchone() is None:
         return None
     return {
         "id": receipt_id, "receipt_number": receipt_number, "school_id": txn["school_id"], "school_name": school_name,
         "purpose": purpose, "payer_name": payer_name, "payer_email": payer_email, "payer_phone": txn["phone_number"],
         "description": description, "period_note": period_note, "amount": float(txn["amount"]),
-        "mpesa_receipt_number": mpesa_receipt_number, "issued_at": issued_at,
+        "mpesa_receipt_number": mpesa_receipt_number, "issued_at": issued_at, "payment_method": payment_method,
     }
 
 
@@ -1158,6 +1214,12 @@ def _issue_receipt_safely(cur, txn: dict, mpesa_receipt_number):
         return None
 
 
+def _is_test_receipt(r: dict) -> bool:
+    if "Jenga" in (r.get("payment_method") or ""):
+        return (os.getenv("JENGA_ENV") or "uat").strip().lower() != "production"
+    return MPESA_ENV != "production"
+
+
 def _receipt_inner_html(r: dict, for_email: bool = False) -> str:
     """The receipt itself. Inline styles only, so the exact same markup works
     on the page, when printed, and inside an email."""
@@ -1171,10 +1233,12 @@ def _receipt_inner_html(r: dict, for_email: bool = False) -> str:
     contact_html = f"<div style='font-size:12px;color:#64748b;margin-top:2px;'>{esc(' · '.join(contact_bits))}</div>" if contact_bits else ""
     pin_html = f"<div style='font-size:12px;color:#64748b;'>KRA PIN: {esc(RECEIPT_KRA_PIN)}</div>" if RECEIPT_KRA_PIN else ""
     note_html = f"<tr><td style='padding:6px 0;color:#64748b;'>Note</td><td style='padding:6px 0;text-align:right;'>{esc(r['period_note'])}</td></tr>" if r.get("period_note") else ""
+    method = r.get("payment_method") or f"M-Pesa (Paybill {MPESA_SHORTCODE})"
+    is_jenga = method.startswith("Equity")   # card/bank checkout; an M-Pesa push shows a real M-Pesa code
     test_banner_html = (
         "<div style='text-align:center;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:12px;font-weight:700;padding:8px;border-radius:8px;margin-bottom:12px;'>"
         "TEST RECEIPT — sandbox payment, no real money was received</div>"
-    ) if MPESA_ENV != "production" else ""
+    ) if _is_test_receipt(r) else ""
     payer_line = esc(r.get("payer_name") or "")
     school_line = esc(r.get("school_name") or "")
     when = r["issued_at"].strftime("%d %b %Y, %I:%M %p") + " (EAT)" if r.get("issued_at") else ""
@@ -1192,8 +1256,8 @@ def _receipt_inner_html(r: dict, for_email: bool = False) -> str:
             <tr><td style="padding:6px 0;color:#64748b;">Date</td><td style="padding:6px 0;text-align:right;">{esc(when)}</td></tr>
             <tr><td style="padding:6px 0;color:#64748b;">Received from</td><td style="padding:6px 0;text-align:right;">{school_line}{"<br>" if school_line and payer_line else ""}{payer_line}</td></tr>
             <tr><td style="padding:6px 0;color:#64748b;">Paid by</td><td style="padding:6px 0;text-align:right;">{esc(_mask_phone(r.get('payer_phone')))}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Payment method</td><td style="padding:6px 0;text-align:right;">M-Pesa (Paybill {esc(MPESA_SHORTCODE)})</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">M-Pesa code</td><td style="padding:6px 0;text-align:right;font-family:monospace;font-weight:700;">{esc(r.get('mpesa_receipt_number') or '—')}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Payment method</td><td style="padding:6px 0;text-align:right;">{esc(method)}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">{"Transaction ref" if is_jenga else "M-Pesa code"}</td><td style="padding:6px 0;text-align:right;font-family:monospace;font-weight:700;">{esc(r.get('mpesa_receipt_number') or '—')}</td></tr>
             <tr><td style="padding:6px 0;color:#64748b;">For</td><td style="padding:6px 0;text-align:right;">{esc(r['description'])}</td></tr>
             {note_html}
         </table>
@@ -1221,7 +1285,7 @@ def _send_receipt_email_now(r: dict) -> str:
                     json={
                         "from": f"{SMTP_FROM_NAME} <{RESEND_FROM_EMAIL}>",
                         "to": [r["payer_email"]],
-                        "subject": f"{'[TEST] ' if MPESA_ENV != 'production' else ''}Payment receipt {r['receipt_number']} — {RECEIPT_BUSINESS_NAME}",
+                        "subject": f"{'[TEST] ' if _is_test_receipt(r) else ''}Payment receipt {r['receipt_number']} — {RECEIPT_BUSINESS_NAME}",
                         "html": f"<meta charset='utf-8'><div style='background:#f1f5f9;padding:24px;'>{_receipt_inner_html(r, for_email=True)}</div>",
                     },
                     timeout=15,
@@ -1337,6 +1401,41 @@ def list_receipts(school_id: int, request: Request):
     return _page_shell("Receipts", body)
 
 
+def _apply_successful_payment(cur, txn: dict, mpesa_receipt_number):
+    """Credits one confirmed payment (M-Pesa or Jenga) and returns the receipt,
+    if one is issued. The caller must already have moved the transaction to
+    'completed' in this same database transaction, so it can only run once."""
+    if txn["purpose"] == "subscription":
+        days = txn["reference_id"] or 30
+        cur.execute("""
+            UPDATE schools
+            SET subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + (%s || ' days')::INTERVAL,
+                subscription_is_trial = FALSE
+            WHERE id = %s;
+        """, (days, txn["school_id"]))
+    elif txn["purpose"] == "wallet_topup":
+        # reference_id holds the user_id for a wallet top-up.
+        cur.execute("""
+            INSERT INTO staff_wallets (user_id, school_id, balance, updated_at)
+            VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (user_id) DO UPDATE SET balance = staff_wallets.balance + EXCLUDED.balance, updated_at = NOW();
+        """, (txn["reference_id"], txn["school_id"], txn["amount"]))
+    elif txn["purpose"] == "sms_topup":
+        # The M-Pesa confirmation code is the credit's unique
+        # reference, so the same payment can never be credited twice
+        # (even if someone also adds it by hand in the superadmin page).
+        from notifications_routes import credit_sms_wallet
+        credited = credit_sms_wallet(
+            cur, txn["school_id"], txn["amount"], mpesa_receipt_number or f"STK-{txn['id']}",
+            note="Equity (Jenga) top-up" if txn.get("provider") == "jenga" else "M-Pesa top-up", user_id=txn.get("initiated_by_user_id"),
+        )
+        if credited is None:
+            logger.error("SMS top-up %s (M-Pesa %s) was NOT credited: that code was already credited.", txn["id"], mpesa_receipt_number)
+
+    # Receipt for the payer — after crediting, and never able to undo it.
+    return _issue_receipt_safely(cur, txn, mpesa_receipt_number)
+
+
 def _callback_token_ok(request: Request) -> bool:
     """Safaricom does not sign STK callbacks, and a payer can see their own
     checkout id in the browser address bar — so without a secret, anyone could
@@ -1390,7 +1489,7 @@ async def mpesa_callback(request: Request):
             cur.execute("SELECT * FROM mpesa_transactions WHERE checkout_request_id = %s;", (checkout_request_id,))
             txn = cur.fetchone()
 
-            if not txn:
+            if not txn or txn.get("provider") == "jenga":
                 logger.warning("M-Pesa callback for unknown CheckoutRequestID: %s", checkout_request_id)
                 return JSONResponse({"ResultCode": 0, "ResultDesc": "Accepted"})
 
@@ -1421,35 +1520,7 @@ async def mpesa_callback(request: Request):
                 return JSONResponse({"ResultCode": 0, "ResultDesc": "Accepted"})
 
             if new_status == "completed":
-                if txn["purpose"] == "subscription":
-                    days = txn["reference_id"] or 30
-                    cur.execute("""
-                        UPDATE schools
-                        SET subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + (%s || ' days')::INTERVAL,
-                            subscription_is_trial = FALSE
-                        WHERE id = %s;
-                    """, (days, txn["school_id"]))
-                elif txn["purpose"] == "wallet_topup":
-                    # reference_id holds the user_id for a wallet top-up.
-                    cur.execute("""
-                        INSERT INTO staff_wallets (user_id, school_id, balance, updated_at)
-                        VALUES (%s, %s, %s, NOW())
-                        ON CONFLICT (user_id) DO UPDATE SET balance = staff_wallets.balance + EXCLUDED.balance, updated_at = NOW();
-                    """, (txn["reference_id"], txn["school_id"], txn["amount"]))
-                elif txn["purpose"] == "sms_topup":
-                    # The M-Pesa confirmation code is the credit's unique
-                    # reference, so the same payment can never be credited twice
-                    # (even if someone also adds it by hand in the superadmin page).
-                    from notifications_routes import credit_sms_wallet
-                    credited = credit_sms_wallet(
-                        cur, txn["school_id"], txn["amount"], mpesa_receipt_number or f"STK-{txn['id']}",
-                        note="M-Pesa top-up", user_id=txn.get("initiated_by_user_id"),
-                    )
-                    if credited is None:
-                        logger.error("SMS top-up %s (M-Pesa %s) was NOT credited: that code was already credited.", txn["id"], mpesa_receipt_number)
-
-                # Receipt for the payer — after crediting, and never able to undo it.
-                issued_receipt = _issue_receipt_safely(cur, txn, mpesa_receipt_number)
+                issued_receipt = _apply_successful_payment(cur, txn, mpesa_receipt_number)
 
             conn.commit()
 
@@ -1489,7 +1560,7 @@ def superadmin_mpesa_transactions(request: Request):
         <tr class="border-b text-xs">
             <td class="p-2">{t['id']}</td>
             <td class="p-2">{esc(t['school_name'] or '—')}</td>
-            <td class="p-2">{esc(t['purpose'])}</td>
+            <td class="p-2">{esc(t['purpose'])} <span class="text-slate-400">({esc(t.get('provider') or 'mpesa')})</span></td>
             <td class="p-2">{t['reference_id'] if t['reference_id'] is not None else '—'}</td>
             <td class="p-2">KES {t['amount']:,.0f}</td>
             <td class="p-2 font-mono">{esc(t['phone_number'])}</td>
@@ -1503,7 +1574,8 @@ def superadmin_mpesa_transactions(request: Request):
     body = f"""
         <a href="/superadmin/billing/settings" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Billing Settings</a>
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4 overflow-x-auto">
-            <h2 class="text-lg font-black text-slate-800">Recent M-Pesa Transactions</h2>
+            <h2 class="text-lg font-black text-slate-800">Recent Payments (M-Pesa and Equity)</h2>
+            <a href="/superadmin/billing/jenga-ipn" class="text-emerald-700 text-xs font-bold">Equity (Jenga) notifications →</a>
             <p class="text-xs text-slate-400">If a payment shows status "pending" here even though the customer got a real M-Pesa confirmation SMS, Safaricom's callback never reached this server — almost always a wrong/unreachable MPESA_CALLBACK_URL. If it shows "completed" but a wallet/subscription still looks unpaid, the callback arrived but something in processing it failed.</p>
             <table class="w-full min-w-[900px]">
                 <thead><tr class="border-b-2 text-xs text-left"><th class="p-2">ID</th><th class="p-2">School</th><th class="p-2">Purpose</th><th class="p-2">Ref</th><th class="p-2">Amount</th><th class="p-2">Phone</th><th class="p-2">Status</th><th class="p-2">Receipt</th><th class="p-2">Result</th><th class="p-2">Created</th></tr></thead>
