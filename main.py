@@ -1415,6 +1415,9 @@ SITE_BASE_URL = (os.getenv("PUBLIC_BASE_URL") or "https://report-form-engine.onr
 # --- Dashboard charts (bar + pie style; see chart_kit.py) ---
 from chart_kit import bar_chart, donut_chart, chart_scripts, level_counts, CYCLE_COLORS
 
+# --- Public introduction page at "/" (see landing_page.py) ---
+from landing_page import render_landing_page
+
 # --- Equity Bank (Jenga) payments, alongside M-Pesa (see jenga_routes.py) ---
 from jenga_routes import router as jenga_router
 app.include_router(jenga_router)
@@ -1738,7 +1741,9 @@ def fetch_theme_styles(color_name: str):
 # --- Authentication & Entry Routes ---
 @app.get("/", response_class=HTMLResponse)
 def landing_root():
-    return RedirectResponse(url="/login")
+    """Public introduction page: what Elimu Hub is, then Log in / Create account.
+    The installed phone app skips it and opens /login directly (handled in the page)."""
+    return render_landing_page(SITE_BASE_URL, ELIMU_HUB_ICON_DATA_URI, PWA_HEAD_SNIPPET)
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
@@ -1747,7 +1752,7 @@ def robots_txt():
     genuinely private data, not content that should ever show up in
     someone's search results. Only the public entry point is listed as
     crawlable."""
-    return "User-agent: *\nAllow: /login\nDisallow: /admin/\nDisallow: /staff/\nDisallow: /superadmin/\nDisallow: /timetable/\nDisallow: /finance/\nDisallow: /api/\nSitemap: " + SITE_BASE_URL + "/sitemap.xml\n"
+    return "User-agent: *\nAllow: /\nAllow: /login\nAllow: /register\nAllow: /terms\nDisallow: /admin/\nDisallow: /staff/\nDisallow: /superadmin/\nDisallow: /timetable/\nDisallow: /finance/\nDisallow: /api/\nSitemap: " + SITE_BASE_URL + "/sitemap.xml\n"
 
 
 @app.get("/sitemap.xml", response_class=Response)
@@ -1755,9 +1760,19 @@ def sitemap_xml():
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
-        <loc>{SITE_BASE_URL}/login</loc>
+        <loc>{SITE_BASE_URL}/</loc>
         <changefreq>monthly</changefreq>
         <priority>1.0</priority>
+    </url>
+    <url>
+        <loc>{SITE_BASE_URL}/register</loc>
+        <changefreq>monthly</changefreq>
+        <priority>0.8</priority>
+    </url>
+    <url>
+        <loc>{SITE_BASE_URL}/login</loc>
+        <changefreq>monthly</changefreq>
+        <priority>0.5</priority>
     </url>
 </urlset>
 """
