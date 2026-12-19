@@ -1407,6 +1407,9 @@ from mpesa_routes import router as mpesa_router, bootstrap_mpesa_schema, BILLING
 bootstrap_mpesa_schema()
 app.include_router(mpesa_router)
 
+# --- Dashboard charts (bar + pie style; see chart_kit.py) ---
+from chart_kit import bar_chart, donut_chart, chart_scripts, level_counts, CYCLE_COLORS
+
 # --- Equity Bank (Jenga) payments, alongside M-Pesa (see jenga_routes.py) ---
 from jenga_routes import router as jenga_router
 app.include_router(jenga_router)
@@ -2832,16 +2835,35 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
             # between levels.
             _dash_active_term = (settings['active_term'] if settings else None) or 'Term 1'
             _dash_active_year = (settings['active_year'] if settings else None) or 2026
+            _latest_cycle, level_score_pairs, dash_bands = None, [], None
             cur.execute("""
-                SELECT c.education_level, sc.cycle_name, AVG(sc.raw_score) AS avg_score
+                SELECT c.education_level, sc.cycle_name, AVG(sc.raw_score) AS avg_score,
+                       COUNT(sc.raw_score) AS n_marks
                 FROM student_scores sc
                 JOIN students s ON sc.student_id = s.id
                 JOIN classes c ON s.class_id = c.id
                 WHERE s.school_id = %s AND sc.term = %s AND sc.year = %s
                   AND sc.cycle_name IN ('Opener', 'Midterm', 'End Term')
-                GROUP BY c.education_level, sc.cycle_name;
+                GROUP BY c.education_level, sc.cycle_name
+                ORDER BY MIN(c.id) ASC;
             """, (school_id, _dash_active_term, _dash_active_year))
             level_trend_rows = cur.fetchall()
+
+            # For the pie: every mark of the most recent cycle that has
+            # marks, grouped by score so it stays a small result set.
+            _latest_cycle = next((cy for cy in ('End Term', 'Midterm', 'Opener')
+                                  if any(r['cycle_name'] == cy for r in level_trend_rows)), None)
+            if _latest_cycle:
+                dash_bands = get_grading_bands(cur, school_id)
+                cur.execute("""
+                    SELECT sc.raw_score, COUNT(*) AS n
+                    FROM student_scores sc
+                    JOIN students s ON sc.student_id = s.id
+                    WHERE s.school_id = %s AND sc.term = %s AND sc.year = %s
+                      AND sc.cycle_name = %s AND sc.raw_score IS NOT NULL
+                    GROUP BY sc.raw_score;
+                """, (school_id, _dash_active_term, _dash_active_year, _latest_cycle))
+                level_score_pairs = [(float(r['raw_score']), int(r['n'])) for r in cur.fetchall()]
 
     if not school:
         raise HTTPException(status_code=404, detail="Institution Tenant Context Missed.")
@@ -2901,39 +2923,39 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
     announcement_banners_html = render_notification_banners(active_announcements)
 
     CYCLE_ORDER_DASH = ["Opener", "Midterm", "End Term"]
-    level_trend_series = {}  # education_level -> {cycle_name: avg_score}
+    level_trend_series = {}  # education_level -> {cycle_name: (average, number_of_marks)}
     for r in level_trend_rows:
-        level_trend_series.setdefault(r['education_level'], {})[r['cycle_name']] = float(r['avg_score'])
+        level_trend_series.setdefault(r['education_level'], {})[r['cycle_name']] = (float(r['avg_score']), int(r['n_marks']))
 
     trend_chart_html = ""
     trend_chart_script = ""
     if level_trend_series:
-        trend_datasets = [
-            {"label": level, "data": [cycles.get(cyc) for cyc in CYCLE_ORDER_DASH]}
-            for level, cycles in level_trend_series.items()
+        _levels = list(level_trend_series.keys())
+        _term_label = f"{_dash_active_term} {_dash_active_year}"
+        _bar_series = [
+            {"label": cyc, "color": CYCLE_COLORS[cyc],
+             "values": [round(level_trend_series[lv][cyc][0], 1) if cyc in level_trend_series[lv] else None for lv in _levels],
+             "counts": [level_trend_series[lv][cyc][1] if cyc in level_trend_series[lv] else 0 for lv in _levels]}
+            for cyc in CYCLE_ORDER_DASH
         ]
+        _bar_html, _bar_js = bar_chart(
+            "ehAdminLevelBars", "Performance by Education Level",
+            f"Average mark per assessment cycle · {_term_label}", _levels, _bar_series,
+            aria=f"Grouped bar chart of average marks by education level for {_term_label}")
+        _donut_html, _donut_js = ("", "")
+        if _latest_cycle:
+            _donut_html, _donut_js = donut_chart(
+                "ehAdminLevelDonut", "Performance Levels",
+                f"Share of marks by level · {_latest_cycle}, {_term_label}",
+                level_counts(level_score_pairs, evaluate_performance_metrics, dash_bands),
+                badge=_latest_cycle, aria=f"Pie chart of the share of {_latest_cycle} marks in each performance level")
         trend_chart_html = f"""
-        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4">
-            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">📈 Performance Trend This Term</h2>
-            <div class="relative h-48">
-                <canvas id="dashTrendChart"></canvas>
-            </div>
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="xl:col-span-2">{_bar_html}</div>
+            <div>{_donut_html}</div>
         </div>
         """
-        trend_chart_script = f"""
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-        <script>
-        new Chart(document.getElementById('dashTrendChart'), {{
-            type: 'line',
-            data: {{ labels: {json.dumps(CYCLE_ORDER_DASH)}, datasets: {json.dumps(trend_datasets)}.map((d, i) => ({{
-                ...d, fill: false, tension: 0.3, borderWidth: 2, pointRadius: 3,
-                borderColor: ['#4f46e5','#059669','#d97706','#db2777'][i % 4],
-                backgroundColor: ['#4f46e5','#059669','#d97706','#db2777'][i % 4],
-            }})) }},
-            options: {{ responsive: true, maintainAspectRatio: false, scales: {{ y: {{ beginAtZero: true, max: 100 }} }}, plugins: {{ legend: {{ position: 'bottom', labels: {{ boxWidth: 10, font: {{ size: 10 }} }} }} }} }}
-        }});
-        </script>
-        """
+        trend_chart_script = chart_scripts([_bar_js, _donut_js])
 
     def _stat_card(label, value, accent_hex, sub=None):
         sub_html = f"<p class='text-[10px] text-slate-400 mt-0.5'>{sub}</p>" if sub else ""
@@ -5131,9 +5153,11 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
     subject_series_by_grade = {}  # grade_name -> {subject_name: {cycle_name: [scores]}}
     stream_series_by_grade = {}   # grade_name -> {stream_label: {cycle_name: [scores]}}
 
+    staff_bands = None
     if classes:
         with get_db_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                staff_bands = get_grading_bands(cur, school_id)
                 for c in classes:
                     grade_name_q, education_level_q, stream_q = c['grade_name'], c['education_level'], c['stream']
                     cur.execute("""
@@ -5174,82 +5198,65 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
     def _avg_or_none(values):
         return round(sum(values) / len(values), 1) if values else None
 
-    # One subject-wise chart PER GRADE — combines all streams of that
-    # SAME grade together (a genuine "whole Grade 8" subject view), but
-    # never mixes in a different grade's students.
-    subject_charts = []
-    for grade_name_g, subjects_map in subject_series_by_grade.items():
-        subject_charts.append({
-            "grade_name": grade_name_g,
-            "datasets": [
-                {"label": subj, "data": [_avg_or_none(cycles[cyc]) for cyc in CYCLE_ORDER]}
-                for subj, cycles in subjects_map.items()
-            ],
-        })
+    def _overall_avg(cycles):
+        pooled = [v for cyc in CYCLE_ORDER for v in cycles[cyc]]
+        return sum(pooled) / len(pooled) if pooled else 0
 
-    # A comparison chart only makes sense for a grade with 2+ streams —
-    # a single-stream grade has nothing to compare against.
-    stream_comparison_charts = []
-    for grade_name_g, streams in stream_series_by_grade.items():
-        if len(streams) < 2:
+    # Per grade: subject bars (ranked best to weakest), a performance-level
+    # pie for the latest cycle with marks, and, for grades with 2+ streams,
+    # a stream comparison. Marks are only ever those this teacher may see.
+    _term_label = f"{st['active_term']} {st.get('active_year') or 2026}"
+    grade_blocks, chart_calls = [], []
+    for gi, (grade_name_g, subjects_map) in enumerate(subject_series_by_grade.items()):
+        ranked = sorted(subjects_map.items(), key=lambda kv: -_overall_avg(kv[1]))
+        subj_series = [
+            {"label": cyc, "color": CYCLE_COLORS[cyc],
+             "values": [_avg_or_none(cycles[cyc]) for _, cycles in ranked],
+             "counts": [len(cycles[cyc]) for _, cycles in ranked]}
+            for cyc in CYCLE_ORDER
+        ]
+        bar_html, bar_js = bar_chart(
+            f"ehStaffSubj{gi}", f"{grade_name_g} — Subject Performance",
+            f"Average mark per assessment cycle · {_term_label}", [name for name, _ in ranked], subj_series,
+            aria=f"Bar chart of average marks per subject for {grade_name_g}, {_term_label}")
+
+        latest = next((cyc for cyc in reversed(CYCLE_ORDER) if any(cycles[cyc] for cycles in subjects_map.values())), None)
+        donut_html, donut_js = ("", "")
+        if latest:
+            pairs = [(score, 1) for cycles in subjects_map.values() for score in cycles[latest]]
+            donut_html, donut_js = donut_chart(
+                f"ehStaffDonut{gi}", f"{grade_name_g} — Performance Levels",
+                f"Share of marks by level · {latest}", level_counts(pairs, evaluate_performance_metrics, staff_bands),
+                badge=latest, aria=f"Pie chart of the share of {latest} marks in each performance level for {grade_name_g}")
+
+        stream_html, stream_js = ("", "")
+        streams = stream_series_by_grade.get(grade_name_g, {})
+        if len(streams) >= 2:
+            stream_series = [
+                {"label": cyc, "color": CYCLE_COLORS[cyc],
+                 "values": [_avg_or_none(cycles[cyc]) for cycles in streams.values()],
+                 "counts": [len(cycles[cyc]) for cycles in streams.values()]}
+                for cyc in CYCLE_ORDER
+            ]
+            stream_html, stream_js = bar_chart(
+                f"ehStaffStream{gi}", f"{grade_name_g} — Stream Comparison",
+                f"Average mark per assessment cycle · {_term_label}", list(streams.keys()), stream_series,
+                aria=f"Bar chart comparing the streams of {grade_name_g}, {_term_label}", horizontal=False)
+
+        if not (bar_html or donut_html or stream_html):
             continue
-        stream_comparison_charts.append({
-            "grade_name": grade_name_g,
-            "datasets": [
-                {"label": stream_lbl, "data": [_avg_or_none(cycles[cyc]) for cyc in CYCLE_ORDER]}
-                for stream_lbl, cycles in streams.items()
-            ],
-        })
-
-    subject_chart_html = "".join(f"""
-        <div class="bg-white border border-slate-200/80 p-5 rounded-2xl shadow-xs">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">📈 {esc(chart['grade_name'])} — Subject Performance Milestones ({esc(st['active_term'])})</h3>
-            <div class="relative h-48">
-                <canvas id="subjectMilestoneChart{i}"></canvas>
-            </div>
+        grade_blocks.append(f"""
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="lg:col-span-2">{bar_html}</div>
+            <div>{donut_html}</div>
+            {f'<div class="lg:col-span-3">{stream_html}</div>' if stream_html else ''}
         </div>
-        """ for i, chart in enumerate(subject_charts))
+        """)
+        chart_calls += [bar_js, donut_js, stream_js]
 
-    stream_charts_html = "".join(f"""
-        <div class="bg-white border border-slate-200/80 p-5 rounded-2xl shadow-xs">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">📊 {esc(chart['grade_name'])} — Stream Comparison ({esc(st['active_term'])})</h3>
-            <div class="relative h-48">
-                <canvas id="streamChart{i}"></canvas>
-            </div>
-        </div>
-        """ for i, chart in enumerate(stream_comparison_charts))
-
-    milestone_charts_script = ""
-    if subject_charts or stream_comparison_charts:
-        chart_js_calls = []
-        for i, chart in enumerate(subject_charts):
-            chart_js_calls.append(f"""
-            new Chart(document.getElementById('subjectMilestoneChart{i}'), {{
-                type: 'line',
-                data: {{ labels: {json.dumps(CYCLE_ORDER)}, datasets: {json.dumps(chart['datasets'])}.map((d, i) => ({{
-                    ...d, fill: false, tension: 0.3, borderWidth: 2,
-                    borderColor: ['#4f46e5','#059669','#d97706','#dc2626','#0891b2','#7c3aed','#db2777'][i % 7],
-                    backgroundColor: ['#4f46e5','#059669','#d97706','#dc2626','#0891b2','#7c3aed','#db2777'][i % 7],
-                }})) }},
-                options: {{ responsive: true, maintainAspectRatio: false, scales: {{ y: {{ beginAtZero: true, max: 100, title: {{ display: true, text: 'Average Mark' }} }} }}, plugins: {{ legend: {{ position: 'bottom' }} }} }}
-            }});
-            """)
-        for i, chart in enumerate(stream_comparison_charts):
-            chart_js_calls.append(f"""
-            new Chart(document.getElementById('streamChart{i}'), {{
-                type: 'line',
-                data: {{ labels: {json.dumps(CYCLE_ORDER)}, datasets: {json.dumps(chart['datasets'])}.map((d, i) => ({{
-                    ...d, fill: false, tension: 0.3, borderWidth: 2,
-                    borderColor: ['#4f46e5','#059669','#d97706','#dc2626'][i % 4],
-                    backgroundColor: ['#4f46e5','#059669','#d97706','#dc2626'][i % 4],
-                }})) }},
-                options: {{ responsive: true, maintainAspectRatio: false, scales: {{ y: {{ beginAtZero: true, max: 100, title: {{ display: true, text: 'Average Mark' }} }} }}, plugins: {{ legend: {{ position: 'bottom' }} }} }}
-            }});
-            """)
-        milestone_charts_script = f"""
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-        <script>{"".join(chart_js_calls)}</script>
-        """
+    subject_chart_html = "".join(grade_blocks)
+    stream_charts_html = ""
+    milestone_charts_script = chart_scripts(chart_calls)
 
     return HTMLResponse(f"""
     <!DOCTYPE html>
@@ -5302,12 +5309,11 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
             </div>
 
             <div class="flex items-center justify-between mb-4 mt-8">
-                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">📈 Performance Milestones</h2>
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">📊 Performance Overview</h2>
             </div>
-            {f'''<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {f'''<div class="space-y-4">
                 {subject_chart_html}
-                {stream_charts_html}
-            </div>''' if (subject_chart_html or stream_charts_html) else "<p class='text-slate-400 text-xs italic text-center py-8 bg-white border border-dashed rounded-2xl'>No marks recorded yet for Opener, Midterm, or End Term this term — charts will appear here as soon as scores are entered for your classes.</p>"}
+            </div>''' if subject_chart_html else "<p class='text-slate-400 text-xs italic text-center py-8 bg-white border border-dashed rounded-2xl'>No marks recorded yet for Opener, Midterm, or End Term this term — charts will appear here as soon as scores are entered for your classes.</p>"}
 
             {support_contact_html()}
             <p class="text-center text-[11px] text-slate-300 pt-6 pb-2">Powered by <img src="{ELIMU_HUB_ICON_DATA_URI}" class="inline w-4 h-4 align-text-bottom rounded" alt=""> <span class="font-bold text-slate-400">Elimu Hub</span></p>
