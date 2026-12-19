@@ -1407,6 +1407,11 @@ from mpesa_routes import router as mpesa_router, bootstrap_mpesa_schema, BILLING
 bootstrap_mpesa_schema()
 app.include_router(mpesa_router)
 
+# --- The site's public address (links in emails, robots.txt, sitemap) ---
+# Set PUBLIC_BASE_URL on Render (e.g. https://elimuhub.net). If it is not set,
+# the old Render address is used, so behaviour is unchanged until you set it.
+SITE_BASE_URL = (os.getenv("PUBLIC_BASE_URL") or "https://report-form-engine.onrender.com").strip().rstrip("/")
+
 # --- Dashboard charts (bar + pie style; see chart_kit.py) ---
 from chart_kit import bar_chart, donut_chart, chart_scripts, level_counts, CYCLE_COLORS
 
@@ -1742,15 +1747,15 @@ def robots_txt():
     genuinely private data, not content that should ever show up in
     someone's search results. Only the public entry point is listed as
     crawlable."""
-    return "User-agent: *\nAllow: /login\nDisallow: /admin/\nDisallow: /staff/\nDisallow: /superadmin/\nDisallow: /timetable/\nDisallow: /finance/\nDisallow: /api/\nSitemap: https://report-form-engine.onrender.com/sitemap.xml\n"
+    return "User-agent: *\nAllow: /login\nDisallow: /admin/\nDisallow: /staff/\nDisallow: /superadmin/\nDisallow: /timetable/\nDisallow: /finance/\nDisallow: /api/\nSitemap: " + SITE_BASE_URL + "/sitemap.xml\n"
 
 
 @app.get("/sitemap.xml", response_class=Response)
 def sitemap_xml():
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
-        <loc>https://report-form-engine.onrender.com/login</loc>
+        <loc>{SITE_BASE_URL}/login</loc>
         <changefreq>monthly</changefreq>
         <priority>1.0</priority>
     </url>
@@ -2018,7 +2023,7 @@ def forgot_password_submit(email: str = Form(...)):
                 # 6-digit number. The plain code is still shown too, as
                 # a fallback for any email client that strips links or
                 # any user who'd rather type it manually.
-                reset_link = f"https://report-form-engine.onrender.com/reset-password?email={urllib.parse.quote(email)}&code={reset_code}"
+                reset_link = f"{SITE_BASE_URL}/reset-password?email={urllib.parse.quote(email)}&code={reset_code}"
 
                 send_email(
                     email,
