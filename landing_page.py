@@ -7,8 +7,16 @@ so it loads fast on mobile data. Pure presentation: it never touches the
 database and shows no real school data (the dashboard picture is a labelled
 illustration).
 """
+import json
 from html import escape
 from math import pi
+
+# --- Public contact details (change them here) ---
+CONTACT_EMAIL = "support@elimuhub.net"
+CONTACT_PHONES = [            # (shown on the page, number for the tap-to-call link)
+    ("0728 850 004", "+254728850004"),
+    ("0756 831 022", "+254756831022"),
+]
 
 _FEATURES = [
     ("Marks &amp; CBC grading",
@@ -163,6 +171,14 @@ h2{font-size:clamp(26px,3.6vw,38px);line-height:1.15;font-weight:900;letter-spac
 .role li{padding-left:28px;position:relative;font-size:15px}
 .role li::before{content:"";position:absolute;left:0;top:6px;width:16px;height:16px;border-radius:50%;background:#10b981 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.5l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
 
+.contact{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:34px}
+.contact .card{display:flex;gap:16px;align-items:flex-start}
+.contact .card>div:last-child{min-width:0}
+.contact .icon{flex:none;margin:0}
+.contact h3{margin-bottom:6px}
+.contact a.big{display:block;overflow-wrap:anywhere;font-size:20px;font-weight:900;letter-spacing:-.01em;color:#0f172a;padding:2px 0}
+.contact a.big:hover{color:#047857}
+.contact .note{margin-top:6px;font-size:13.5px;color:#64748b}
 .final{background:linear-gradient(135deg,#065f46,#0f766e);color:#fff;text-align:center;border-radius:28px;padding:56px 24px;margin:0 0 72px}
 .final h2{color:#fff}
 .final p{margin:12px auto 0;max-width:34em;color:#d1fae5;font-size:17px}
@@ -177,16 +193,18 @@ footer{border-top:1px solid #e2e8f0;padding:28px 0 40px;color:#64748b;font-size:
 
 @media (max-width:980px){
   .features{grid-template-columns:repeat(2,1fr)}
+  .contact{grid-template-columns:1fr 1fr}
   .hero-grid{grid-template-columns:1fr;gap:36px}
   .mock{transform:none;max-width:560px}
 }
 @media (max-width:640px){
   section{padding:52px 0}
   .hero{padding-bottom:56px}
-  .features,.steps,.roles{grid-template-columns:1fr}
+  .features,.steps,.roles,.contact{grid-template-columns:1fr}
   .btn{width:100%}
   .nav-actions .btn{width:auto}
   .brand span{font-size:17px}
+  .contact a.big{font-size:18px}
   .mock-body{grid-template-columns:1fr}
 }
 @media (max-width:400px){
@@ -204,6 +222,16 @@ def render_landing_page(site_base_url: str, icon_uri: str, pwa_head: str = "") -
     cards = "".join(
         f'<div class="card"><div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true">{svg}</svg></div>'
         f'<h3>{name}</h3><p>{text}</p></div>' for name, text, svg in _FEATURES)
+    phone_links = "".join(f'<a class="big" href="tel:{escape(tel, quote=True)}">{escape(label)}</a>' for label, tel in CONTACT_PHONES)
+    footer_phones = " &nbsp;&middot;&nbsp; ".join(f'<a href="tel:{escape(tel, quote=True)}">{escape(label)}</a>' for label, tel in CONTACT_PHONES)
+    org_json = json.dumps({
+        "@context": "https://schema.org", "@type": "Organization", "name": "Elimu Hub",
+        "legalName": "Coredesk Technologies", "url": site_base_url.rstrip("/") + "/",
+        "email": CONTACT_EMAIL,
+        "contactPoint": [{"@type": "ContactPoint", "contactType": "customer support", "email": CONTACT_EMAIL,
+                          "telephone": tel, "areaServed": "KE", "availableLanguage": ["en", "sw"]}
+                         for _, tel in CONTACT_PHONES],
+    }).replace("<", "\\u003c")
     steps = "".join(f'<div class="step"><h3>{escape(n)}</h3><p>{escape(t)}</p></div>' for n, t in _STEPS)
 
     return f"""<!DOCTYPE html>
@@ -229,6 +257,7 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 }}
 </script>
 {pwa_head}
+<script type="application/ld+json">{org_json}</script>
 <style>{_CSS}</style>
 </head>
 <body>
@@ -302,6 +331,24 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
   </div>
 </section>
 
+<section id="contact">
+  <div class="wrap">
+    <div class="eyebrow">Get in touch</div>
+    <h2>Questions? We are happy to help</h2>
+    <p class="sub">Talk to us about registering your school, getting your staff started, or anything you would like to know about Elimu Hub.</p>
+    <div class="contact">
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></div>
+        <div><h3>Call us</h3>{phone_links}<p class="note">Tap a number to call from your phone.</p></div>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3zM3 7l9 7 9-7"/></svg></div>
+        <div><h3>Email us</h3><a class="big" href="mailto:{escape(CONTACT_EMAIL, quote=True)}">{escape(CONTACT_EMAIL)}</a><p class="note">Prefer to write? Send us a message.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <div class="wrap">
   <div class="final">
     <h2>Ready to bring your school onto Elimu Hub?</h2>
@@ -316,7 +363,8 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 
 <footer>
   <div class="wrap foot">
-    <span>&copy; Elimu Hub &middot; a product of Coredesk Technologies</span>
+    <span>&copy; Elimu Hub &middot; a product of Coredesk Technologies<br>
+      <a href="mailto:{escape(CONTACT_EMAIL, quote=True)}">{escape(CONTACT_EMAIL)}</a> &nbsp;&middot;&nbsp; {footer_phones}</span>
     <span><a href="/terms">Terms and conditions</a> &nbsp;&middot;&nbsp; <a href="/login">Log in</a> &nbsp;&middot;&nbsp; <a href="/register">Create account</a></span>
   </div>
 </footer>
