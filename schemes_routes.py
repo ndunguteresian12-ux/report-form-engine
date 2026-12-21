@@ -174,6 +174,13 @@ def bootstrap_schemes_schema():
             # move this exact crash one step later instead of fixing it.
             cur.execute("ALTER TABLE scheme_copy_rows ALTER COLUMN week_number TYPE TEXT;")
             cur.execute("ALTER TABLE scheme_copy_rows ALTER COLUMN lesson_number TYPE TEXT;")
+            # Added for the KICD scheme builder (scheme_builder_routes.py).
+            # 'master' = the original PDF-derived copies (default, so every
+            # existing row keeps behaving exactly as before); 'builder' =
+            # generated from the curriculum library, owned by one teacher.
+            cur.execute("ALTER TABLE scheme_copies ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'master';")
+            cur.execute("ALTER TABLE scheme_copies ADD COLUMN IF NOT EXISTS weeks_planned INTEGER;")
+            cur.execute("ALTER TABLE scheme_copies ADD COLUMN IF NOT EXISTS lessons_per_week INTEGER;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_scheme_copies_school ON scheme_copies (school_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_scheme_copies_teacher ON scheme_copies (teacher_user_id);")
             conn.commit()
@@ -192,7 +199,42 @@ def bootstrap_schemes_schema():
     auto_copy_published_masters_to_all_schools()
 
 
+# Legacy behaviour: every published PDF master used to be pushed to every
+# school automatically. Teachers now build schemes from the curriculum
+# library instead, so this is OFF by default. Copies schools already have
+# are untouched either way. Set SCHEMES_LEGACY_AUTOCOPY=1 to restore it.
+LEGACY_MASTER_AUTOCOPY = os.getenv("SCHEMES_LEGACY_AUTOCOPY", "0").strip() == "1"
+
+
+def can_edit_scheme_copy(viewer, copy):
+    """Staff may open/edit/print: legacy master-derived copies (as before —
+    those stay visible to every teacher at the school) and builder-made
+    schemes that are THEIRS. Another teacher's builder scheme is private.
+    Admins are never restricted here."""
+    if not viewer:
+        return False
+    if viewer["role"] != "staff":
+        return True
+    if (copy.get("source") or "master") != "builder":
+        return True
+    return copy.get("teacher_user_id") == viewer["id"]
+
+
+def assert_can_edit_scheme_copy(request, school_id: int, copy_id: int):
+    viewer = get_current_session_user(request)
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, teacher_user_id, source FROM scheme_copies WHERE id = %s AND school_id = %s;", (copy_id, school_id))
+            row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Scheme not found.")
+    if not can_edit_scheme_copy(viewer, row):
+        raise HTTPException(status_code=403, detail="This scheme belongs to another teacher.")
+
+
 def auto_copy_published_masters_to_all_schools():
+    if not LEGACY_MASTER_AUTOCOPY:
+        return
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -245,10 +287,19 @@ def roll_forward_scheme_copies(cur, school_id: int, old_year, new_year):
     "did the year actually change" before calling this."""
     if not old_year or not new_year or old_year == new_year:
         return
+    # Each old copy is paired with its own freshly reserved id up front, so
+    # its lesson rows are carried over by that exact pairing. (The previous
+    # version matched old and new copies on subject/grade/term, which would
+    # double the lesson rows once two copies share those values — possible
+    # now that teachers create their own schemes.)
     cur.execute("""
-        WITH new_copies AS (
-            INSERT INTO scheme_copies (school_id, master_id, subject_name, grade_name, education_level, stream, term, year, teacher_user_id, teacher_name_override, tsc_number_override, imported_by_user_id)
-            SELECT school_id, master_id, subject_name, grade_name, education_level, stream, term, %(new_year)s, teacher_user_id, teacher_name_override, tsc_number_override, imported_by_user_id
+        WITH pairs AS (
+            SELECT old_copy.id AS old_id,
+                   nextval(pg_get_serial_sequence('scheme_copies', 'id')) AS new_id,
+                   old_copy.school_id, old_copy.master_id, old_copy.subject_name, old_copy.grade_name, old_copy.education_level,
+                   old_copy.stream, old_copy.term, old_copy.teacher_user_id, old_copy.teacher_name_override,
+                   old_copy.tsc_number_override, old_copy.imported_by_user_id, old_copy.source,
+                   old_copy.weeks_planned, old_copy.lessons_per_week
             FROM scheme_copies old_copy
             WHERE old_copy.school_id = %(school_id)s AND old_copy.year = %(old_year)s
               AND NOT EXISTS (
@@ -256,16 +307,22 @@ def roll_forward_scheme_copies(cur, school_id: int, old_year, new_year):
                   WHERE existing.school_id = old_copy.school_id AND existing.year = %(new_year)s
                     AND existing.subject_name = old_copy.subject_name AND existing.grade_name = old_copy.grade_name
                     AND existing.education_level = old_copy.education_level AND existing.stream = old_copy.stream AND existing.term = old_copy.term
+                    AND existing.source = old_copy.source
+                    AND existing.teacher_user_id IS NOT DISTINCT FROM old_copy.teacher_user_id
               )
-            RETURNING id, subject_name, grade_name, education_level, stream, term
+        ),
+        inserted AS (
+            INSERT INTO scheme_copies (id, school_id, master_id, subject_name, grade_name, education_level, stream, term, year,
+                                       teacher_user_id, teacher_name_override, tsc_number_override, imported_by_user_id, source, weeks_planned, lessons_per_week)
+            SELECT new_id, school_id, master_id, subject_name, grade_name, education_level, stream, term, %(new_year)s,
+                   teacher_user_id, teacher_name_override, tsc_number_override, imported_by_user_id, source, weeks_planned, lessons_per_week
+            FROM pairs
+            RETURNING id
         )
         INSERT INTO scheme_copy_rows (copy_id, sort_order, week_number, lesson_number, strand, sub_strand, learning_outcomes, learning_experiences, key_inquiry_questions, learning_resources, assessment_methods, reflection)
-        SELECT nc.id, r.sort_order, r.week_number, r.lesson_number, r.strand, r.sub_strand, r.learning_outcomes, r.learning_experiences, r.key_inquiry_questions, r.learning_resources, r.assessment_methods, r.reflection
-        FROM new_copies nc
-        JOIN scheme_copies old_copy ON old_copy.school_id = %(school_id)s AND old_copy.year = %(old_year)s
-          AND old_copy.subject_name = nc.subject_name AND old_copy.grade_name = nc.grade_name
-          AND old_copy.education_level = nc.education_level AND old_copy.stream = nc.stream AND old_copy.term = nc.term
-        JOIN scheme_copy_rows r ON r.copy_id = old_copy.id;
+        SELECT p.new_id, r.sort_order, r.week_number, r.lesson_number, r.strand, r.sub_strand, r.learning_outcomes, r.learning_experiences, r.key_inquiry_questions, r.learning_resources, r.assessment_methods, r.reflection
+        FROM pairs p
+        JOIN scheme_copy_rows r ON r.copy_id = p.old_id;
     """, {"school_id": school_id, "old_year": old_year, "new_year": new_year})
 
 
@@ -986,6 +1043,7 @@ def schemes_master_list(request: Request):
                 <h1 class="text-base font-bold text-slate-900">📘 Master Schemes of Work</h1>
             </div>
             <div class="flex items-center gap-2">
+                <a href="/superadmin/curriculum" class="text-emerald-700 hover:text-emerald-900 text-xs font-bold">📚 Curriculum Library</a>
                 <a href="/superadmin/schemes/danger-zone" class="text-rose-500 hover:text-rose-700 text-xs font-bold">⚠️ Danger Zone</a>
                 <a href="/superadmin/schemes/upload" class="bg-indigo-800 hover:bg-indigo-900 text-white px-4 py-2 rounded-xl text-xs font-bold transition">+ Upload New</a>
             </div>
@@ -1313,7 +1371,10 @@ def schemes_manage_school(school_id: int, request: Request):
                 <h1 class="text-base font-bold text-slate-900">📋 Manage Schemes — {esc(school['name']) if school else ''}</h1>
                 <p class="text-xs text-slate-400">Imported schemes, organized by term and grade.</p>
             </div>
-            <a href="/schemes/available/{school_id}" class="bg-indigo-800 hover:bg-indigo-900 text-white px-4 py-2 rounded-xl text-xs font-bold transition">+ Import More</a>
+            <div class="flex items-center gap-2">
+                <a href="/schemes/builder/{school_id}" class="bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold transition">✨ Create Scheme</a>
+                <a href="/schemes/available/{school_id}" class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-4 py-2 rounded-xl text-xs font-bold transition">Import Legacy</a>
+            </div>
         </header>
         <div class="p-4 sm:p-8 max-w-3xl mx-auto">
             {sections_html or "<p class='text-slate-400 text-sm italic text-center py-8'>No schemes imported yet.</p>"}
@@ -1372,11 +1433,14 @@ def my_schemes_list(school_id: int, request: Request):
     if auth_error:
         return auth_error
 
-    user_id = request.cookies.get("session_user_id")
+    viewer = get_current_session_user(request)
+    user_id = viewer["id"] if viewer else None
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT name FROM schools WHERE id = %s;", (school_id,))
             school = cur.fetchone()
+            cur.execute("SELECT active_year, active_term FROM school_settings WHERE school_id = %s;", (school_id,))
+            settings = cur.fetchone() or {}
 
             cur.execute("""
                 SELECT c.*, (SELECT COUNT(*) FROM scheme_copy_rows r WHERE r.copy_id = c.id) AS row_count
@@ -1386,72 +1450,102 @@ def my_schemes_list(school_id: int, request: Request):
             """, (school_id,))
             all_school_schemes = cur.fetchall()
 
-    # Every scheme uploaded for this school is visible to every teacher
-    # here, unconditionally — no timetable/subject-assignment filtering,
-    # no admin approval or manual per-teacher assignment gate. This was
-    # deliberately simplified away from an earlier subject-matching
-    # filter: that filter activated per-SCHOOL rather than per-teacher,
-    # so a single stray/partial timetable assignment for any one teacher
-    # silently hid schemes from every other teacher in the school too —
-    # a fragile failure mode. The explicit requirement is now: as soon as
-    # a scheme is uploaded, it's available to every teacher, full stop.
-    my_schemes = all_school_schemes
+    # Two groups: schemes that are the teacher's own (built by them, or
+    # assigned to them), and the older PDF-derived schemes every teacher at
+    # the school has always been able to see. Another teacher's builder
+    # scheme is private and never listed.
+    mine = [s for s in all_school_schemes if s["teacher_user_id"] == user_id]
+    shared_legacy = [s for s in all_school_schemes if s["teacher_user_id"] != user_id and (s.get("source") or "master") != "builder"]
 
-    # Grouped by Term → Grade, consistent with the admin's Manage Schemes
-    # page — most teachers only have a handful of schemes, but grouping
-    # still helps once a teacher has schemes across multiple terms.
-    by_term = {}
-    for s in my_schemes:
-        by_term.setdefault(s['term'], {}).setdefault(s['grade_name'], []).append(s)
+    default_year = settings.get("active_year") or 2026
+    term_options = "".join(f"<option>{t}</option>" for t in ("Term 1", "Term 2", "Term 3"))
 
-    def _scheme_card(s):
-        is_assigned_to_me = str(s['teacher_user_id']) == str(user_id)
-        badge = "<span class='text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200'>Assigned to you</span>" if is_assigned_to_me else ""
+    def _scheme_card(s, own):
+        is_builder = (s.get("source") or "master") == "builder"
+        stream = esc(s["stream"]) if s["stream"] != "ALL" else ""
+        badge = "<span class='text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200'>Built by you</span>" if (own and is_builder) else (
+            "<span class='text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200'>Assigned to you</span>" if own else "")
+        actions = ""
+        if own:
+            actions = f"""
+            <details class="text-xs">
+                <summary class="cursor-pointer text-slate-500 hover:text-slate-800 font-bold select-none">⋯ More</summary>
+                <div class="mt-2 p-3 bg-slate-50 rounded-xl border space-y-2">
+                    <form action="/api/v1/schemes/builder/{school_id}/duplicate/{s['id']}" method="post" class="flex items-center gap-1 flex-wrap">
+                        <span class="text-slate-500 font-bold">Copy to</span>
+                        <select name="term" class="border p-1.5 rounded-lg bg-white">{term_options}</select>
+                        <input type="number" name="year" value="{default_year}" class="border p-1.5 rounded-lg w-20">
+                        <button type="submit" class="bg-indigo-700 hover:bg-indigo-800 text-white px-2.5 py-1.5 rounded-lg font-bold">Duplicate</button>
+                    </form>
+                    {f'''<form action="/api/v1/schemes/builder/{school_id}/delete/{s['id']}" method="post" onsubmit="return confirm('Delete this scheme permanently, including your edits?');"><button type="submit" class="text-rose-500 hover:text-rose-700 font-bold">Delete this scheme</button></form>''' if is_builder else ""}
+                </div>
+            </details>"""
         return f"""
-        <a href="/schemes/edit/{school_id}/{s['id']}" class="bg-white rounded-2xl border shadow-xs p-4 flex items-center justify-between flex-wrap gap-2 hover:shadow-md transition-shadow block">
-            <div>
-                <h3 class="text-sm font-bold text-slate-800">{esc(s['subject_name'])} {esc(s['stream']) if s['stream'] != 'ALL' else ''} {badge}</h3>
-                <p class="text-xs text-slate-400">{s['year']} — {s['row_count']} lesson(s)</p>
+        <div class="bg-white rounded-2xl border shadow-xs p-4 space-y-2">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                    <h3 class="text-sm font-bold text-slate-800">{esc(s['subject_name'])} {stream} {badge}</h3>
+                    <p class="text-xs text-slate-400">{s['year']} — {s['row_count']} lesson(s)</p>
+                </div>
+                <a href="/schemes/edit/{school_id}/{s['id']}" class="text-xs text-indigo-700 font-bold hover:underline">Open →</a>
             </div>
-            <span class="text-xs text-indigo-700 font-bold">Open →</span>
-        </a>
-        """
-
-    sections_html = ""
-    for term in sorted(by_term.keys()):
-        grades_html = ""
-        for grade_name in sorted(by_term[term].keys()):
-            cards_html = "".join(_scheme_card(s) for s in by_term[term][grade_name])
-            grades_html += f"""
-            <div class="mb-4">
-                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2 pl-1">{esc(grade_name)}</h3>
-                <div class="space-y-2">{cards_html}</div>
-            </div>
-            """
-        sections_html += f"""
-        <div class="mb-8">
-            <h2 class="text-sm font-black text-slate-700 mb-3 pb-2 border-b-2 border-indigo-100">📅 {esc(term)}</h2>
-            {grades_html}
+            {actions}
         </div>
         """
 
-    if sections_html:
-        empty_state_msg = None
-    else:
-        empty_state_msg = "No schemes have been uploaded for your school's grades yet."
+    def _grouped(schemes, own):
+        by_term = {}
+        for s in schemes:
+            by_term.setdefault(s["year"], {}).setdefault(s["term"], {}).setdefault(s["grade_name"], []).append(s)
+        html = ""
+        for year in sorted(by_term.keys(), reverse=True):
+            for term in sorted(by_term[year].keys()):
+                grades_html = ""
+                for grade_name in sorted(by_term[year][term].keys()):
+                    cards = "".join(_scheme_card(s, own) for s in by_term[year][term][grade_name])
+                    grades_html += f"""
+                    <div class="mb-4">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2 pl-1">{esc(grade_name)}</h3>
+                        <div class="space-y-2">{cards}</div>
+                    </div>"""
+                html += f"""
+                <div class="mb-8">
+                    <h2 class="text-sm font-black text-slate-700 mb-3 pb-2 border-b-2 border-indigo-100">📅 {esc(term)} {year}</h2>
+                    {grades_html}
+                </div>"""
+        return html
+
+    mine_html = _grouped(mine, True)
+    legacy_html = _grouped(shared_legacy, False)
+
+    empty_mine = """
+        <div class="bg-white rounded-2xl border border-dashed p-8 text-center">
+            <p class="text-sm text-slate-500 mb-3">You haven't created a scheme of work yet.</p>
+            <p class="text-xs text-slate-400">It takes a minute: pick your class, tick the strands you'll cover, and the weeks are laid out for you.</p>
+        </div>"""
+
+    legacy_block = f"""
+        <details class="mt-8">
+            <summary class="cursor-pointer text-sm font-bold text-slate-500 hover:text-slate-800 select-none">📂 Other schemes at your school ({len(shared_legacy)})</summary>
+            <div class="mt-4">{legacy_html}</div>
+        </details>""" if shared_legacy else ""
 
     return f"""
     <!DOCTYPE html>
     <html>
     <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | My Schemes of Work</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
     <body class="bg-[#F7F9F8] min-h-screen">
-        <header class="bg-white border-b px-6 sm:px-8 py-4">
-            <a href="{get_dashboard_url(request, school_id)}" class="text-slate-400 hover:text-slate-600 text-xs font-bold block mb-1">← Back to Dashboard</a>
-            <h1 class="text-base font-bold text-slate-900">📘 My Schemes of Work — {esc(school['name']) if school else ''}</h1>
-            <p class="text-xs text-slate-400">Every scheme uploaded for your school is shown here. Open one to review, customize, or print it. Ones assigned specifically to you are marked below.</p>
+        <header class="bg-white border-b px-6 sm:px-8 py-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
+            <div>
+                <a href="{get_dashboard_url(request, school_id)}" class="text-slate-400 hover:text-slate-600 text-xs font-bold block mb-1">← Back to Dashboard</a>
+                <h1 class="text-base font-bold text-slate-900">📘 My Schemes of Work — {esc(school['name']) if school else ''}</h1>
+                <p class="text-xs text-slate-400">Create a scheme from the KICD curriculum, then edit and print it with your name and TSC number.</p>
+            </div>
+            <a href="/schemes/builder/{school_id}" class="bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition text-center">✨ Create Scheme of Work</a>
         </header>
         <div class="p-4 sm:p-8 max-w-3xl mx-auto">
-            {sections_html or f"<p class='text-slate-400 text-sm italic text-center py-8 px-4'>{esc(empty_state_msg)}</p>"}
+            {mine_html or empty_mine}
+            {legacy_block}
         </div>
     </body>
     </html>
@@ -1463,6 +1557,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
+    assert_can_edit_scheme_copy(request, school_id, copy_id)
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1583,6 +1678,7 @@ async def scheme_copy_save_details(school_id: int, copy_id: int, request: Reques
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
+    assert_can_edit_scheme_copy(request, school_id, copy_id)
 
     form = await request.form()
     with get_db_connection() as conn:
@@ -1601,6 +1697,7 @@ async def scheme_copy_save_rows(school_id: int, copy_id: int, request: Request):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
+    assert_can_edit_scheme_copy(request, school_id, copy_id)
 
     form = await request.form()
     row_ids = form.getlist("row_ids")
@@ -1641,6 +1738,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
+    assert_can_edit_scheme_copy(request, school_id, copy_id)
 
     viewer = get_current_session_user(request)
 
@@ -1650,7 +1748,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             school = cur.fetchone()
 
             cur.execute("""
-                SELECT c.*, u.full_name AS teacher_name_from_account
+                SELECT c.*, u.full_name AS teacher_name_from_account, u.tsc_number AS tsc_from_account
                 FROM scheme_copies c LEFT JOIN users u ON c.teacher_user_id = u.id
                 WHERE c.id = %s AND c.school_id = %s;
             """, (copy_id, school_id))
@@ -1673,7 +1771,9 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             return RedirectResponse(url=f"/schemes/pay/{school_id}/{copy_id}", status_code=303)
 
     teacher_display_name = copy['teacher_name_override'] or copy['teacher_name_from_account'] or "___________________"
-    tsc_display = copy['tsc_number_override'] or "___________________"
+    # Name and TSC number come from the school's staff record; the per-scheme
+    # override fields only win if someone deliberately typed one in.
+    tsc_display = copy['tsc_number_override'] or copy.get('tsc_from_account') or "___________________"
 
     logo_src = school.get('logo_url') if school else None
     logo_html = ""
@@ -1682,15 +1782,21 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         logo_html = f"<img src='{final_src}' style='width:60px;height:60px;object-fit:contain;' />"
 
     rows_html = ""
+    prev_week = None
     for r in rows:
         def _fmt(field):
             val = r.get(field) or ""
             return esc(val).replace("\n", "<br>")
+        # The week number is printed once, on the first lesson of that week.
+        wk = (r['week_number'] or '').strip()
+        week_shown = wk if (wk and wk != prev_week) else ''
+        if wk:
+            prev_week = wk
         rows_html += f"""
         <tr>
-            <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">{esc(r['week_number'] or '')}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">{esc(week_shown)}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">{esc(r['lesson_number'] or '')}</td>
-            <td style="padding:7px 8px;border:1px solid #cbd5e1;">{_fmt('strand')}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;font-size:12px;">{_fmt('strand')}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;">{_fmt('sub_strand')}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;">{_fmt('learning_outcomes')}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;">{_fmt('learning_experiences')}</td>
@@ -1742,9 +1848,9 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         <table>
             <thead>
                 <tr>
-                    <th style="width:3%;">Wk</th><th style="width:3%;">Lsn</th><th style="width:8%;">Strand</th><th style="width:9%;">Sub-Strand</th><th style="width:15%;">Learning Outcomes</th>
+                    <th style="width:3%;">Wk</th><th style="width:3%;">Lsn</th><th style="width:9%;">Strand</th><th style="width:9%;">Sub-Strand</th><th style="width:15%;">Learning Outcomes</th>
                     <th style="width:16%;">Learning Experiences</th><th style="width:10%;">Key Inquiry Question(s)</th><th style="width:13%;">Learning Resources</th>
-                    <th style="width:12%;">Assessment Methods</th><th style="width:11%;">Reflection</th>
+                    <th style="width:12%;">Assessment Methods</th><th style="width:10%;">Reflection</th>
                 </tr>
             </thead>
             <tbody>{rows_html or "<tr><td colspan='10' style='padding:20px;text-align:center;color:#94a3b8;'>No lessons added yet.</td></tr>"}</tbody>

@@ -358,6 +358,14 @@ HELP_WIDGET_HTML = r"""
         "/superadmin/schemes": {
             title: "Master Schemes of Work",
             body: "Upload a PDF here — it's parsed automatically and published immediately. Review the parsed rows for accuracy; the parser is best-effort, not guaranteed perfect."
+        },
+        "/superadmin/curriculum": {
+            title: "KICD Curriculum Library",
+            body: "The strands, sub-strands and lesson content teachers pick from when they build a scheme of work. Import a CSV, mine the uploaded master schemes, or edit a subject directly. Review mined text for typos."
+        },
+        "/schemes/builder": {
+            title: "Create a Scheme of Work",
+            body: "Pick the class and term, tick the strands and sub-strands you will cover, set weeks, the mid-term break and end-term weeks, and Generate. You can edit every lesson afterwards."
         }
     };
     var DEFAULT_HELP = {
@@ -420,7 +428,8 @@ NAV_SIDEBAR_HTML = r"""
     if (path.indexOf('/superadmin/') !== -1) {
         links = [
             ['🛡️', 'Super Admin Portal', '/superadmin/dashboard'],
-            ['📘', 'Master Schemes of Work', '/superadmin/schemes/list']
+            ['📘', 'Master Schemes of Work', '/superadmin/schemes/list'],
+            ['📚', 'Curriculum Library', '/superadmin/curriculum']
         ];
     } else if (path.indexOf('/staff/') !== -1 || path.indexOf('/finance/staff/') !== -1) {
         links = [
@@ -1399,8 +1408,14 @@ app.include_router(finance_router)
 
 # --- Schemes of Work module (extracted to its own file — see schemes_routes.py) ---
 from schemes_routes import router as schemes_router, bootstrap_schemes_schema, roll_forward_scheme_copies
+# KICD curriculum library + scheme builder. bootstrap_scheme_builder_schema() must run
+# AFTER bootstrap_schemes_schema() (it relies on the new scheme_copies columns) and never
+# raises: if setup fails the builder disables itself and the rest of the site still boots.
+from scheme_builder_routes import router as scheme_builder_router, bootstrap_scheme_builder_schema
 bootstrap_schemes_schema()
+bootstrap_scheme_builder_schema()
 app.include_router(schemes_router)
+app.include_router(scheme_builder_router)
 
 # --- M-Pesa billing (extracted to its own file — see mpesa_routes.py) ---
 from mpesa_routes import router as mpesa_router, bootstrap_mpesa_schema, BILLING_ENFORCED
@@ -3845,6 +3860,7 @@ def superadmin_dashboard(request: Request, backup_started: str = None, backup_er
         <header class="bg-slate-900 text-white px-8 py-4 flex justify-between items-center">
             <h1 class="text-base font-bold tracking-tight">🛡️ Super Admin Portal</h1>
             <div class="flex items-center gap-2">
+                <a href="/superadmin/curriculum" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📚 Curriculum</a>
                 <a href="/superadmin/schemes/list" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📘 Schemes of Work</a>
                 <a href="/superadmin/active-users" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🟢 Active Users</a>
                 <a href="/superadmin/billing/receipts" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🧾 Receipts</a>
