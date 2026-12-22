@@ -905,13 +905,20 @@ def scheme_builder_page(school_id: int, request: Request, level: str = "", grade
             picks_html = ""
             teachers_options = ""
             if is_staff:
-                cur.execute("""
-                    SELECT a.grade_name, a.education_level, a.stream, a.lessons_per_week, la.name AS subject_name
-                    FROM teacher_subject_assignments a JOIN learning_areas la ON la.id = a.learning_area_id
-                    WHERE a.school_id = %s AND a.staff_user_id = %s
-                    ORDER BY a.education_level, a.grade_name, la.name;
-                """, (school_id, viewer["id"]))
-                assignments = cur.fetchall()
+                # The timetable module owns this table. If its shape ever differs, the
+                # teacher just loses the "Your classes" shortcuts; the builder still opens.
+                try:
+                    cur.execute("""
+                        SELECT a.grade_name, a.education_level, a.stream, a.lessons_per_week, la.name AS subject_name
+                        FROM teacher_subject_assignments a JOIN learning_areas la ON la.id = a.learning_area_id
+                        WHERE a.school_id = %s AND a.staff_user_id = %s
+                        ORDER BY a.education_level, a.grade_name, la.name;
+                    """, (school_id, viewer["id"]))
+                    assignments = cur.fetchall()
+                except Exception:
+                    conn.rollback()
+                    logger.exception("Scheme builder: could not read the teacher's timetable assignments.")
+                    assignments = []
 
                 library_subjects = {}
                 for lvl, grades in tree.items():
