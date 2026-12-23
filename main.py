@@ -1437,6 +1437,11 @@ from landing_page import render_landing_page
 from jenga_routes import router as jenga_router
 app.include_router(jenga_router)
 
+# --- Paystack payments (M-Pesa prompt + card), alongside M-Pesa and Equity (see paystack_routes.py) ---
+from paystack_routes import router as paystack_router, bootstrap_paystack
+bootstrap_paystack()   # never raises; only creates a small log table
+app.include_router(paystack_router)
+
 # --- Student Portal (extracted to its own file — see student_portal_routes.py) ---
 # No separate bootstrap function needed — its schema additions are just
 # new columns on the existing students table, already handled inside

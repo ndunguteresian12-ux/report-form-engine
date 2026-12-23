@@ -594,10 +594,12 @@ def subscription_billing_page(school_id: int, request: Request):
         """
 
     from jenga_routes import jenga_form_html
+    from paystack_routes import paystack_form_html
     if BILLING_ENFORCED and not pricing_unavailable and not DARAJA_ENABLED:
         payment_section = ""
     if not pricing_unavailable:
         payment_section += jenga_form_html(school_id, "subscription", viewer, quotes=quotes)
+        payment_section += paystack_form_html(school_id, "subscription", viewer, quotes=quotes)
     if BILLING_ENFORCED and not pricing_unavailable and not payment_section.strip():
         payment_section = """
             <div class="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-4 py-3 rounded-xl">
@@ -709,7 +711,9 @@ def staff_wallet_page(school_id: int, request: Request):
     price = get_billing_settings()["scheme_print_amount"]
 
     from jenga_routes import jenga_form_html
-    jenga_html = jenga_form_html(school_id, "wallet_topup", viewer, default_amount=max(int(price * 5), 100))
+    from paystack_routes import paystack_form_html
+    jenga_html = (jenga_form_html(school_id, "wallet_topup", viewer, default_amount=max(int(price * 5), 100))
+                  + paystack_form_html(school_id, "wallet_topup", viewer, default_amount=max(int(price * 5), 100)))
 
     if not BILLING_ENFORCED:
         body = f"""
@@ -1010,6 +1014,10 @@ def billing_status_page(checkout_request_id: str, request: Request):
     heading, hint = "Check your phone", "Enter your M-Pesa PIN on the prompt sent to your phone to complete this payment."
     if re.fullmatch(r"EHM[0-9A-F]{16}", checkout_request_id):
         heading, hint = "Check your phone", "Enter your M-Pesa PIN on the prompt sent to your phone. If you have already paid, do not pay again — your account updates as soon as the confirmation arrives."
+    elif re.fullmatch(r"PSM[0-9A-F]{16}", checkout_request_id):
+        heading, hint = "Check your phone", "Enter your M-Pesa PIN on the prompt sent to your phone. If you have already paid, do not pay again — your account updates as soon as the confirmation arrives."
+    elif re.fullmatch(r"PSC[0-9A-F]{16}", checkout_request_id):
+        heading, hint = "Confirming your payment", "Waiting for Paystack to confirm. If you have paid, do not pay again — your account updates as soon as the confirmation arrives."
     elif re.fullmatch(r"EH[0-9A-F]{16}", checkout_request_id):
         heading, hint = "Confirming your payment", "Waiting for Equity to confirm. If you have paid, do not pay again — your account updates as soon as the confirmation arrives."
     body = f"""
@@ -1046,6 +1054,14 @@ def billing_status_page(checkout_request_id: str, request: Request):
 
 @router.get("/api/v1/mpesa/status/{checkout_request_id}")
 def mpesa_status_check(checkout_request_id: str):
+    if checkout_request_id.startswith("PS"):
+        # Paystack payments are confirmed by asking Paystack (rate-limited), so a
+        # lost webhook never leaves a paid school waiting.
+        try:
+            from paystack_routes import reconcile_pending
+            reconcile_pending(checkout_request_id)
+        except Exception:
+            logger.exception("Paystack status check failed")
     receipt_id = None
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1169,6 +1185,8 @@ def _issue_receipt(cur, txn: dict, mpesa_receipt_number):
 
     if txn.get("provider") == "jenga":
         payment_method = "M-Pesa (via Equity Jenga)" if str(txn.get("checkout_request_id") or "").startswith("EHM") else "Equity Bank (Jenga)"
+    elif txn.get("provider") == "paystack":
+        payment_method = "M-Pesa (via Paystack)" if str(txn.get("checkout_request_id") or "").startswith("PSM") else "Paystack (card or M-Pesa)"
     elif MPESA_TILL_NUMBER:
         payment_method = f"M-Pesa (Till {MPESA_TILL_NUMBER})"
     else:
@@ -1215,6 +1233,8 @@ def _issue_receipt_safely(cur, txn: dict, mpesa_receipt_number):
 
 
 def _is_test_receipt(r: dict) -> bool:
+    if "Paystack" in (r.get("payment_method") or ""):
+        return not (os.getenv("PAYSTACK_SECRET_KEY") or "").strip().startswith("sk_live_")
     if "Jenga" in (r.get("payment_method") or ""):
         return (os.getenv("JENGA_ENV") or "uat").strip().lower() != "production"
     return MPESA_ENV != "production"
@@ -1234,7 +1254,7 @@ def _receipt_inner_html(r: dict, for_email: bool = False) -> str:
     pin_html = f"<div style='font-size:12px;color:#64748b;'>KRA PIN: {esc(RECEIPT_KRA_PIN)}</div>" if RECEIPT_KRA_PIN else ""
     note_html = f"<tr><td style='padding:6px 0;color:#64748b;'>Note</td><td style='padding:6px 0;text-align:right;'>{esc(r['period_note'])}</td></tr>" if r.get("period_note") else ""
     method = r.get("payment_method") or f"M-Pesa (Paybill {MPESA_SHORTCODE})"
-    is_jenga = method.startswith("Equity")   # card/bank checkout; an M-Pesa push shows a real M-Pesa code
+    is_jenga = method.startswith("Equity") or "Paystack" in method   # these show a transaction reference
     test_banner_html = (
         "<div style='text-align:center;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:12px;font-weight:700;padding:8px;border-radius:8px;margin-bottom:12px;'>"
         "TEST RECEIPT — sandbox payment, no real money was received</div>"
@@ -1427,7 +1447,7 @@ def _apply_successful_payment(cur, txn: dict, mpesa_receipt_number):
         from notifications_routes import credit_sms_wallet
         credited = credit_sms_wallet(
             cur, txn["school_id"], txn["amount"], mpesa_receipt_number or f"STK-{txn['id']}",
-            note="Equity (Jenga) top-up" if txn.get("provider") == "jenga" else "M-Pesa top-up", user_id=txn.get("initiated_by_user_id"),
+            note={"jenga": "Equity (Jenga) top-up", "paystack": "Paystack top-up"}.get(txn.get("provider"), "M-Pesa top-up"), user_id=txn.get("initiated_by_user_id"),
         )
         if credited is None:
             logger.error("SMS top-up %s (M-Pesa %s) was NOT credited: that code was already credited.", txn["id"], mpesa_receipt_number)
@@ -1489,7 +1509,7 @@ async def mpesa_callback(request: Request):
             cur.execute("SELECT * FROM mpesa_transactions WHERE checkout_request_id = %s;", (checkout_request_id,))
             txn = cur.fetchone()
 
-            if not txn or txn.get("provider") == "jenga":
+            if not txn or txn.get("provider") in ("jenga", "paystack"):
                 logger.warning("M-Pesa callback for unknown CheckoutRequestID: %s", checkout_request_id)
                 return JSONResponse({"ResultCode": 0, "ResultDesc": "Accepted"})
 
@@ -1576,6 +1596,7 @@ def superadmin_mpesa_transactions(request: Request):
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-4 overflow-x-auto">
             <h2 class="text-lg font-black text-slate-800">Recent Payments (M-Pesa and Equity)</h2>
             <a href="/superadmin/billing/jenga-ipn" class="text-emerald-700 text-xs font-bold">Equity (Jenga) notifications →</a>
+            <a href="/superadmin/billing/paystack" class="text-emerald-700 text-xs font-bold ml-3">Paystack →</a>
             <p class="text-xs text-slate-400">If a payment shows status "pending" here even though the customer got a real M-Pesa confirmation SMS, Safaricom's callback never reached this server — almost always a wrong/unreachable MPESA_CALLBACK_URL. If it shows "completed" but a wallet/subscription still looks unpaid, the callback arrived but something in processing it failed.</p>
             <table class="w-full min-w-[900px]">
                 <thead><tr class="border-b-2 text-xs text-left"><th class="p-2">ID</th><th class="p-2">School</th><th class="p-2">Purpose</th><th class="p-2">Ref</th><th class="p-2">Amount</th><th class="p-2">Phone</th><th class="p-2">Status</th><th class="p-2">Receipt</th><th class="p-2">Result</th><th class="p-2">Created</th></tr></thead>
