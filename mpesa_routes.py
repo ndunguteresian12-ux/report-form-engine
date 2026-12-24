@@ -1970,6 +1970,8 @@ def superadmin_billing_settings_page(request: Request, saved: str = None):
             <p class="text-xs text-slate-400">These are the only place prices are set in the whole system — every school subscription payment and every teacher's scheme print/download payment uses these amounts.</p>
             <a href="/superadmin/billing/mpesa-diagnostic" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block">🔍 Check M-Pesa environment variables</a>
             <a href="/superadmin/billing/school-categories" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block ml-4">🏷️ School Categories (public / private) &amp; agreed rates</a>
+            <a href="/superadmin/billing/paystack" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block ml-4">💳 Paystack</a>
+            <a href="/superadmin/billing/jenga-ipn" class="text-xs font-bold text-indigo-700 hover:text-indigo-900 inline-block ml-4">🏦 Equity (Jenga)</a>
             {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl'>✅ Saved.</div>" if saved else ""}
             <form method="post" action="/superadmin/billing/settings" class="space-y-4">
                 <div class="border rounded-xl p-4 space-y-2 bg-slate-50">
