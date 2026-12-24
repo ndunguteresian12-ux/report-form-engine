@@ -177,11 +177,16 @@ def paystack_form_html(school_id: int, purpose: str, viewer: dict, quotes: dict 
     """
 
 
-def _error_page(message: str):
+def _error_page(message: str, technical: str = ""):
+    # Paystack's own reason is shown only in TEST mode (which only test schools can reach),
+    # so you can see what to fix. Real schools always get the plain message.
+    tech_html = (f"<p class='text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2 break-words'>"
+                 f"<b>Test mode detail:</b> {esc(technical)}</p>") if (technical and not IS_LIVE) else ""
     return HTMLResponse(billing._page_shell("Payment Error", f"""
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3">
             <h2 class="text-lg font-black text-slate-800">Couldn't start the payment</h2>
             <p class="text-sm text-slate-500">{esc(message)}</p>
+            {tech_html}
             <p class="text-xs text-slate-400">Press your browser's Back button to try again.</p>
         </div>
     """))
@@ -287,7 +292,8 @@ async def paystack_mpesa(school_id: int, request: Request, purpose: str = Form(.
         inner = data.get("data") or {}
         accepted = resp.status_code == 200 and data.get("status") is True and inner.get("status") != "failed"
         if not accepted:
-            detail = f"HTTP {resp.status_code}: {str(data.get('message') or resp.text)[:150]}"
+            reason = inner.get("gateway_response") or inner.get("message") or inner.get("display_text") or data.get("message") or resp.text
+            detail = f"HTTP {resp.status_code}: {str(reason)[:200]}"
     except Exception as exc:
         logger.exception("Paystack M-Pesa charge failed for school %s", school_id)
         detail = f"Could not reach Paystack: {type(exc).__name__}"
@@ -295,7 +301,7 @@ async def paystack_mpesa(school_id: int, request: Request, purpose: str = Form(.
     if not accepted:
         logger.error("Paystack M-Pesa prompt rejected for %s: %s", ref, detail)
         await run_in_threadpool(_mark_failed, ref, f"Prompt not sent. {detail}")
-        return _error_page("We couldn't send the M-Pesa prompt to your phone. Please check the number and try again, or use another payment option.")
+        return _error_page("We couldn't send the M-Pesa prompt to your phone. Please check the number and try again, or use another payment option.", detail)
     return RedirectResponse(url=f"/billing/status/{ref}", status_code=303)
 
 
@@ -331,7 +337,7 @@ async def paystack_checkout(school_id: int, request: Request, purpose: str = For
     if not url:
         logger.error("Paystack checkout rejected for %s: %s", ref, detail)
         await run_in_threadpool(_mark_failed, ref, f"Checkout not opened. {detail}")
-        return _error_page("We couldn't open the payment page. Please try again, or use another payment option.")
+        return _error_page("We couldn't open the payment page. Please try again, or use another payment option.", detail)
     return RedirectResponse(url=url, status_code=303)
 
 
@@ -525,6 +531,19 @@ def superadmin_paystack(request: Request, msg: str = ""):
             <td class="p-2 font-mono">{esc(l['reference'] or '—')}</td><td class="p-2 font-bold">{esc(l['outcome'])}</td>
             <td class="p-2"><details><summary>view</summary><pre class="whitespace-pre-wrap">{esc(l['payload'] or '')}</pre></details></td>
         </tr>""" for l in logs) or "<tr><td colspan='5' class='p-4 text-center text-xs text-slate-400'>No webhook calls received yet.</td></tr>"
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT id, checkout_request_id, school_id, purpose, amount, status, result_desc
+                FROM mpesa_transactions WHERE provider = 'paystack' ORDER BY id DESC LIMIT 15;
+            """)
+            attempts = cur.fetchall()
+    attempt_rows = "".join(f"""
+        <tr class="border-b text-xs align-top">
+            <td class="p-2 font-mono">{esc(a['checkout_request_id'])}</td><td class="p-2">{a['school_id']}</td>
+            <td class="p-2">{esc(a['purpose'])} · KES {float(a['amount']):,.0f}</td>
+            <td class="p-2 font-bold">{esc(a['status'])}</td><td class="p-2 text-slate-600 break-words">{esc(a['result_desc'] or '—')}</td>
+        </tr>""" for a in attempts) or "<tr><td colspan='5' class='p-4 text-center text-xs text-slate-400'>No Paystack payments started yet.</td></tr>"
     mode = "LIVE" if IS_LIVE else ("TEST" if KEY_VALID else "not set")
     msg_html = f"<div class='bg-sky-50 border border-sky-200 text-sky-800 text-xs px-4 py-2 rounded-xl'>{esc(msg)}</div>" if msg else ""
     return billing._page_shell("Paystack", f"""
@@ -537,11 +556,19 @@ def superadmin_paystack(request: Request, msg: str = ""):
                 <p>Webhook address to paste into the Paystack dashboard (Settings, API Keys &amp; Webhooks), for both test and live:</p>
                 <p class="font-mono bg-slate-50 border rounded-lg px-3 py-2 break-all">{esc(_public_base_url() or '(set PUBLIC_BASE_URL first)')}/api/v1/paystack/webhook</p>
             </div>
+            <form method="post" action="/api/v1/superadmin/paystack/check-key" class="flex items-center gap-3">
+                <button class="bg-indigo-700 hover:bg-indigo-800 text-white px-4 py-2 rounded-lg text-sm font-bold">🔑 Check my Paystack key</button>
+                <span class="text-[11px] text-slate-400">Asks Paystack whether it accepts the key on Render. Changes nothing.</span>
+            </form>
             <form method="post" action="/api/v1/superadmin/paystack/verify" class="flex gap-2">
                 <input name="reference" placeholder="Reference, e.g. PSM0123456789ABCDEF" class="flex-1 p-2.5 border rounded-lg text-sm font-mono">
                 <button class="bg-slate-800 text-white px-4 rounded-lg text-sm font-bold">Check with Paystack</button>
             </form>
             <p class="text-[11px] text-slate-400">Asks Paystack about one payment and credits it if, and only if, Paystack confirms it for the right amount. Safe to repeat.</p>
+        </div>
+        <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3 overflow-x-auto">
+            <h3 class="text-sm font-black text-slate-800">Recent Paystack payments (newest first)</h3>
+            <table class="w-full"><thead><tr class="text-left text-xs border-b-2"><th class="p-2">Reference</th><th class="p-2">School</th><th class="p-2">Payment</th><th class="p-2">Status</th><th class="p-2">Reason / note</th></tr></thead><tbody>{attempt_rows}</tbody></table>
         </div>
         <div class="bg-white p-6 rounded-2xl border shadow-xs space-y-3 overflow-x-auto">
             <h3 class="text-sm font-black text-slate-800">Recent webhook calls</h3>
@@ -565,4 +592,30 @@ async def superadmin_paystack_verify(request: Request, reference: str = Form(...
         except Exception as exc:
             logger.exception("Super admin Paystack check failed for %s", ref)
             msg = f"{ref}: could not reach Paystack ({type(exc).__name__})."
+    return RedirectResponse(url="/superadmin/billing/paystack?msg=" + quote(msg), status_code=303)
+
+
+@router.post("/api/v1/superadmin/paystack/check-key")
+async def superadmin_paystack_check_key(request: Request):
+    """Read-only: asks Paystack whether it accepts the secret key configured on Render."""
+    auth_error = require_superadmin_session(request)
+    if auth_error:
+        return auth_error
+    from urllib.parse import quote
+    if not KEY_VALID:
+        msg = "PAYSTACK_SECRET_KEY is missing or is not a secret key (it must start with sk_test_ or sk_live_)."
+    else:
+        mode = "LIVE" if IS_LIVE else "TEST"
+        try:
+            resp = await run_in_threadpool(lambda: requests.get(f"{PAYSTACK_API}/transaction?perPage=1", headers=_headers(), timeout=20))
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            if resp.status_code == 200 and body.get("status") is True:
+                msg = f"Paystack accepted the {mode} key."
+            else:
+                msg = f"Paystack did NOT accept the {mode} key (HTTP {resp.status_code}): {str(body.get('message') or resp.text)[:160]}"
+        except Exception as exc:
+            msg = f"Could not reach Paystack ({type(exc).__name__})."
     return RedirectResponse(url="/superadmin/billing/paystack?msg=" + quote(msg), status_code=303)
