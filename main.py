@@ -3193,6 +3193,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                         </h2>
                         <a href="/staff/register-panel/{school_id}" class="bg-violet-700 hover:bg-violet-800 text-white text-[10px] px-2.5 py-1 rounded-lg font-bold transition">+ Add</a>
                     </div>
+                    <a href="/admin/staff/directory/{school_id}" class="block mb-2 text-xs font-bold text-violet-200 underline">Open full staff list</a>
                     <div class="bg-white rounded-xl p-2.5 max-h-56 overflow-y-auto pr-1 space-y-0.5">
                         {staff_panel_html or "<p class='text-slate-400 text-xs italic px-1 py-3'>No staff accounts yet.</p>"}
                     </div>
@@ -7354,6 +7355,8 @@ def add_student_view(school_id: int, request: Request):
                     </div>
                     {stream_field_html}
                 </div>
+                <div><label class="text-xs font-bold text-slate-600">Mother's phone (optional)</label><input type="tel" name="mother_phone" placeholder="0712345678" class="w-full border p-2.5 rounded mt-1 text-sm"></div>
+                <div><label class="text-xs font-bold text-slate-600">Father's phone (optional)</label><input type="tel" name="father_phone" placeholder="0712345678" class="w-full border p-2.5 rounded mt-1 text-sm"></div>
                 <div class="flex flex-col sm:flex-row gap-3 pt-2">
                     <button type="submit" class="bg-emerald-700 text-white font-bold py-3 px-4 rounded hover:bg-emerald-800 transition text-center">Save Student</button>
                     <a href="{get_dashboard_url(request, school_id)}" class="bg-slate-200 text-slate-700 py-3 px-4 rounded hover:bg-slate-300 font-bold transition text-center">Cancel</a>
@@ -7363,6 +7366,53 @@ def add_student_view(school_id: int, request: Request):
     </body>
     </html>
     """
+
+@app.get("/admin/staff/directory/{school_id}", response_class=HTMLResponse)
+def staff_directory(school_id: int, request: Request):
+    auth_error = require_admin_session(request, school_id)
+    if auth_error:
+        return auth_error
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, full_name, tsc_number, phone_number, email, is_verified FROM users "
+                        "WHERE school_id = %s AND role = 'staff' ORDER BY full_name NULLS LAST, email;", (school_id,))
+            staff = cur.fetchall()
+    rows = "".join(f"""
+        <tr class="border-t">
+            <td class="p-3 font-semibold">{esc(s['full_name'] or 'Name not set')}</td>
+            <td class="p-3">{esc(s['tsc_number'] or '-')}</td>
+            <td class="p-3">{esc(s['phone_number'] or '-')}</td>
+            <td class="p-3">{esc(s['email'])}</td>
+            <td class="p-3">{'Active' if s['is_verified'] else 'Pending'}</td>
+            <td class="p-3 whitespace-nowrap">
+                <a href="/admin/staff/edit/{school_id}/{s['id']}" class="text-indigo-700 font-bold mr-3">Edit</a>
+                <form action="/api/v1/staff/toggle-status/{s['id']}/{school_id}" method="post" class="inline mr-3"><button class="text-amber-700 font-bold">{'Deactivate' if s['is_verified'] else 'Activate'}</button></form>
+                <form action="/api/v1/staff/delete/{s['id']}/{school_id}" method="post" class="inline" onsubmit="return confirm('Remove this staff member permanently?');"><button class="text-rose-600 font-bold">Delete</button></form>
+            </td>
+        </tr>""" for s in staff) or '<tr><td colspan="6" class="p-6 text-center text-slate-500">No staff accounts yet. Use Add staff to create one.</td></tr>'
+    return f"""<!DOCTYPE html>
+    <html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Staff</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <body class="bg-slate-100 text-slate-800 p-4 sm:p-8">
+      <div class="max-w-7xl mx-auto">
+        <div class="flex flex-wrap justify-between items-center gap-3 mb-4">
+          <h1 class="text-2xl font-bold">Staff ({len(staff)})</h1>
+          <div class="flex gap-4 text-sm font-bold">
+            <a href="{get_dashboard_url(request, school_id)}">Back to dashboard</a>
+            <a href="/staff/register-panel/{school_id}" class="text-emerald-700">Add staff</a>
+          </div>
+        </div>
+        <input type="search" placeholder="Search staff" aria-label="Search staff" class="w-full sm:w-80 border rounded p-2.5 mb-3 bg-white"
+          oninput="for (const r of document.querySelectorAll('tbody tr')) r.hidden = !r.textContent.toLowerCase().includes(this.value.toLowerCase())">
+        <div class="bg-white border rounded-lg overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="bg-slate-50"><tr><th class="p-3">Name</th><th class="p-3">TSC number</th><th class="p-3">Phone</th><th class="p-3">Email</th><th class="p-3">Status</th><th class="p-3">Actions</th></tr></thead>
+            <tbody>{rows}</tbody>
+          </table>
+        </div>
+      </div>
+    </body></html>"""
+
 
 @app.get("/staff/register-panel/{school_id}", response_class=HTMLResponse)
 def staff_registration_panel(school_id: int, request: Request):
@@ -9613,6 +9663,8 @@ def backend_add_student(
     last_name: str = Form(...), 
     admission_number: str = Form(...), 
     class_id: int = Form(...), 
+    mother_phone: str = Form(""),
+    father_phone: str = Form(""),
     stream: str = Form(None)
 ):
     # This route had no session check at all before — anyone who knew or
@@ -9642,6 +9694,15 @@ def backend_add_student(
     last_name = last_name.strip()
     if not admission_number or not first_name or not last_name:
         raise HTTPException(status_code=400, detail="First name, surname, and admission number are required.")
+
+    # Stored as 07.../01... because learner-portal login matches the text exactly.
+    from shared import _kenyan_phone_to_254
+    phones = []
+    for raw in (mother_phone, father_phone):
+        number = _kenyan_phone_to_254(raw) if raw.strip() else None
+        if raw.strip() and not number:
+            raise HTTPException(status_code=400, detail="Enter a valid Kenyan mobile number, or leave the phone field blank.")
+        phones.append("0" + number[3:] if number else None)
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
@@ -9677,9 +9738,9 @@ def backend_add_student(
 
             try:
                 cur.execute("""
-                    INSERT INTO students (school_id, admission_number, first_name, middle_name, last_name, class_id, stream, education_level, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE');
-                """, (school_id, admission_number, first_name, middle_name, last_name, class_id, processed_stream, education_level))
+                    INSERT INTO students (school_id, admission_number, first_name, middle_name, last_name, class_id, stream, education_level, status, mother_phone, father_phone)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE', %s, %s);
+                """, (school_id, admission_number, first_name, middle_name, last_name, class_id, processed_stream, education_level, *phones))
                 conn.commit()
                 log_audit_action(cur, request, school_id, "student_added", f"Registered {first_name} {last_name} (Adm #{admission_number})")
                 conn.commit()

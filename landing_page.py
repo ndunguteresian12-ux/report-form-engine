@@ -211,6 +211,28 @@ footer{border-top:1px solid #e2e8f0;padding:28px 0 40px;color:#64748b;font-size:
   .nav-create{display:none}  /* the hero shows both buttons right below */
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* refined, calmer look */
+body{background:#fff;color:#16243a}
+h1,h2{font-family:Cambria,Georgia,'Times New Roman',serif;font-weight:700;letter-spacing:-.01em}
+.hero{background:#12233f;padding-bottom:72px}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.15}
+.btn{border-radius:6px;font-weight:700;transition:background .15s}
+.btn:hover{transform:none}
+.btn-sm{border-radius:6px}
+.btn-primary{background:#0b6b4f;box-shadow:none}
+.mock{transform:none;border-radius:8px;box-shadow:0 16px 40px -20px rgba(0,0,0,.5)}
+.mock-card,.role{border-radius:8px}
+.role{background:#12233f}
+section{padding:64px 0}
+h2{margin-top:0}
+.features{grid-template-columns:repeat(2,1fr);gap:0 48px}
+.card{background:none;border:0;border-top:1px solid #d9dfe7;border-radius:0;padding:22px 0;display:grid;grid-template-columns:40px 1fr;column-gap:14px;align-content:start}
+.card:hover{transform:none;box-shadow:none;border-color:#d9dfe7}
+.icon{grid-row:span 2;width:40px;height:40px;border-radius:6px;background:#eef3f8;color:#12233f;margin:0}
+.band{background:#f4f6f8}
+.step{background:#fff;border-radius:8px}
+@media (max-width:720px){.features{grid-template-columns:1fr}}
 """
 
 
@@ -272,9 +294,8 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
     </nav>
     <div class="hero-grid">
       <div>
-        <span class="pill">Built for Kenyan CBC schools</span>
-        <h1>Run your school from <em>marks to report forms</em>, in one place.</h1>
-        <p class="lead">Elimu Hub helps schools enter marks, produce report forms, track fees, build timetables and prepare schemes of work, without the paperwork.</p>
+        <h1>School management for Kenyan CBC schools</h1>
+        <p class="lead">Elimu Hub helps your school enter marks, produce report forms, track fees, build timetables and prepare schemes of work, without the paperwork.</p>
         <div class="cta">
           <a class="btn btn-primary" href="/login">Log in</a>
           <a class="btn btn-ghost" href="/register">Create your school account</a>
@@ -289,7 +310,6 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 <main>
 <section id="features">
   <div class="wrap">
-    <div class="eyebrow">What you can do</div>
     <h2>Everything a CBC school does every term</h2>
     <p class="sub">One system for the work that fills your term, from the first marks of Opener to the last report form of End Term.</p>
     <div class="features">{cards}</div>
@@ -298,7 +318,6 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 
 <section class="band" id="how">
   <div class="wrap">
-    <div class="eyebrow">Getting started</div>
     <h2>Up and running in three steps</h2>
     <div class="steps">{steps}</div>
   </div>
@@ -306,7 +325,6 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 
 <section id="who">
   <div class="wrap">
-    <div class="eyebrow">Made for your whole team</div>
     <h2>The right tools for each person</h2>
     <div class="roles">
       <div class="role">
@@ -333,7 +351,6 @@ if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.
 
 <section id="contact">
   <div class="wrap">
-    <div class="eyebrow">Get in touch</div>
     <h2>Questions? We are happy to help</h2>
     <p class="sub">Talk to us about registering your school, getting your staff started, or anything you would like to know about Elimu Hub.</p>
     <div class="contact">
