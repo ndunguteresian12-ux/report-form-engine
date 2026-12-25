@@ -244,45 +244,9 @@ async def student_login_submit(request: Request):
         response.set_cookie("session_student_id", str(matches[0]['id']), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
         return response
 
-    # Genuinely ambiguous — the same phone number, admission number, AND
-    # grade all coincide across more than one learner. Since each
-    # sibling has a different admission number, this can only really
-    # happen across two DIFFERENT schools (a parent's phone number reused
-    # for an unrelated family elsewhere, with a coincidentally identical
-    # admission_number#grade) — astronomically unlikely, but handled
-    # rather than assumed away. Shows each match's school name, since
-    # that's what actually distinguishes this scenario, not their name.
-    options_html = "".join(f"""
-        <a href="/api/v1/student/login/select/{c['id']}" class="block w-full text-left p-3 rounded-lg border border-slate-200 hover:bg-slate-50 transition mb-2">
-            <p class="font-bold text-slate-800 text-sm">{esc(c['school_name'] or 'Unknown School')}</p>
-            <p class="text-xs text-slate-400">{esc(full_student_name(c))} — Admission No. {esc(c['admission_number'])}</p>
-        </a>
-        """ for c in matches)
-    return HTMLResponse(f"""
-    <!DOCTYPE html>
-    <html>
-    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Which school?</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
-    <body class="bg-slate-900 flex items-center justify-center min-h-screen font-sans p-4">
-        <div class="bg-white p-8 rounded-2xl shadow-2xl w-full max-w-sm border-t-8 border-emerald-700">
-            <h2 class="text-lg font-black text-slate-800 mb-1">Which school?</h2>
-            <p class="text-xs text-slate-400 mb-4">This login matches more than one learner. Select your school:</p>
-            {options_html}
-        </div>
-    </body>
-    </html>
-    """)
-
-
-@router.get("/api/v1/student/login/select/{student_id}")
-def student_login_select(student_id: int, request: Request):
-    """Completes login after the "which school?" disambiguation step. Not
-    guarded by a password re-check here — the full login was already
-    verified against every candidate in student_login_submit; this
-    endpoint only exists to let the learner pick which one of the
-    already-verified matches to actually sign in as."""
-    response = RedirectResponse(url="/student/dashboard", status_code=303)
-    response.set_cookie("session_student_id", str(student_id), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
-    return response
+    # More than one learner matches the same phone, admission number and grade
+    # (only possible across two schools). Never let the browser pick an ID.
+    return RedirectResponse(url="/student/login?error=This+login+matches+two+learners.+Ask+your+school+to+check+the+admission+number.", status_code=303)
 
 
 @router.get("/student/logout")

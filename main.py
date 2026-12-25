@@ -1396,6 +1396,10 @@ def bootstrap_super_admin():
 bootstrap_database_schema()
 bootstrap_super_admin()
 
+# --- Server-side sessions and rate limits (see security.py) ---
+from security import install_security
+install_security(app)
+
 # --- Timetabling module (extracted to its own file — see timetable_routes.py) ---
 from timetable_routes import router as timetable_router, bootstrap_timetable_schema, get_education_levels_for_school
 bootstrap_timetable_schema()
@@ -1901,7 +1905,8 @@ def process_login(email: str = Form(...), password: str = Form(...)):
             is_valid = verify_password(safe_password, user['password_hash'])
         except Exception:
             is_valid = False
-        if not is_valid and user['password_hash'] == password:
+        # Legacy plain-text rows only: a stolen bcrypt hash must never work as a password.
+        if not is_valid and not user['password_hash'].startswith('$2') and user['password_hash'] == password:
             needs_password_migration = True
             is_valid = True
 
@@ -2043,7 +2048,7 @@ def forgot_password_submit(email: str = Form(...)):
             if user:
                 cur.execute("DELETE FROM password_resets WHERE user_id = %s AND used = FALSE;", (user['id'],))
 
-                reset_code = f"{random.randint(0, 999999):06d}"
+                reset_code = f"{secrets.randbelow(1000000):06d}"
                 expires_at = datetime.utcnow() + timedelta(minutes=15)
                 cur.execute("""
                     INSERT INTO password_resets (user_id, reset_code, expires_at)
@@ -2182,7 +2187,7 @@ def resend_school_verification(email: str = Form(...)):
             if not row or row['status'] != 'pending':
                 return RedirectResponse(url=f"/verify-school-email?email={urllib.parse.quote(email)}&sent=1", status_code=303)
 
-            verification_code = f"{random.randint(0, 999999):06d}"
+            verification_code = f"{secrets.randbelow(1000000):06d}"
             expires_at = datetime.utcnow() + timedelta(hours=24)
             cur.execute("""
                 INSERT INTO school_email_verifications (school_id, verification_code, expires_at)
@@ -2483,6 +2488,10 @@ async def register_new_tenant_pipeline(
     if school_ownership not in ("public", "private"):
         raise HTTPException(status_code=400, detail="Please choose whether your school is a public or a private school.")
 
+    for value in (school_name, sub_county, physical_address, admin_full_name):
+        if len(value) > 100 or re.search(r"(?i)(https?:|www\.|://|\b[\w-]+\.(com|net|org|cc|ru|xyz|top|info|io|me|link)\b|[<>])", value):
+            raise HTTPException(status_code=400, detail="Names and addresses cannot contain links and must be under 100 characters.")
+
     if not school_name or not sub_county or not physical_address:
         raise HTTPException(status_code=400, detail="School name, sub-county, and address are all required.")
     if not admin_full_name:
@@ -2571,7 +2580,7 @@ async def register_new_tenant_pipeline(
             # blocked for a pending school) until the registrant proves
             # they control the email they signed up with. No further
             # step from the platform admin once that succeeds.
-            verification_code = f"{random.randint(0, 999999):06d}"
+            verification_code = f"{secrets.randbelow(1000000):06d}"
             expires_at = datetime.utcnow() + timedelta(hours=24)
             cur.execute("""
                 INSERT INTO school_email_verifications (school_id, verification_code, expires_at)
@@ -5883,14 +5892,9 @@ def class_rosters_page(school_id: int, request: Request, grade_name: str = None,
 
 @app.get("/admin/students/roster/{school_id}", response_class=HTMLResponse)
 def print_class_roster(school_id: int, grade_name: str, education_level: str, stream: str, request: Request):
-    session_school_id = request.cookies.get("session_school_id")
-    if not session_school_id:
-        return RedirectResponse(url="/login?error=Authentication+required.", status_code=303)
-    if str(session_school_id) != str(school_id):
-        raise HTTPException(
-            status_code=403,
-            detail="Access Denied: You do not have administrative privileges for this institution."
-        )
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -7465,6 +7469,9 @@ def delete_staff_permanently(staff_id: int, school_id: int, request: Request):
 
 @app.get("/admin/scores/manage/{school_id}", response_class=HTMLResponse)
 def manage_individual_scores_view(school_id: int, student_id: int, request: Request):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM students WHERE id = %s AND school_id = %s;", (student_id, school_id))
@@ -10416,7 +10423,10 @@ def toggle_staff_verification(school_id: int, request: Request, user_id: int = F
     return RedirectResponse(url=f"/admin/dashboard/{school_id}", status_code=303)
 
 @app.post("/api/v1/scores/upsert/{school_id}")
-def upsert_individual_score(school_id: int, student_id: int = Form(...), learning_area_id: int = Form(...), cycle_name: str = Form(...), raw_score: float = Form(...)):
+def upsert_individual_score(school_id: int, request: Request, student_id: int = Form(...), learning_area_id: int = Form(...), cycle_name: str = Form(...), raw_score: float = Form(...)):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM students WHERE id = %s AND school_id = %s;", (student_id, school_id))
@@ -10448,7 +10458,10 @@ def upsert_individual_score(school_id: int, student_id: int = Form(...), learnin
     return RedirectResponse(url=f"/admin/scores/manage/{school_id}?student_id={student_id}", status_code=303)
 
 @app.post("/api/v1/scores/delete/{school_id}")
-def drop_individual_score(school_id: int, score_id: int = Form(...), student_id: int = Form(...)):
+def drop_individual_score(school_id: int, request: Request, score_id: int = Form(...), student_id: int = Form(...)):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM students WHERE id = %s AND school_id = %s;", (student_id, school_id))

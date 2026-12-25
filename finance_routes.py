@@ -1691,7 +1691,7 @@ def add_fee_payment(
     reference_note: str = Form(""), term: str = Form(...), year: int = Form(...),
     fee_category_id: int = Form(None),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     if not FINANCE_MODULE_ENABLED:
@@ -2456,6 +2456,9 @@ def finance_import_view(school_id: int, request: Request, result: str = None):
         parts = result.split(":", 2)
         if len(parts) == 3:
             imported_n, skipped_n, errors_b64 = parts
+            # These come from the URL: accept digits only.
+            imported_n = imported_n if imported_n.isdecimal() else "0"
+            skipped_n = skipped_n if skipped_n.isdecimal() else "0"
             import base64
             try:
                 error_lines = base64.b64decode(errors_b64).decode("utf-8").split("\n") if errors_b64 else []
