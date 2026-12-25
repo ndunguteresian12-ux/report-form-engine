@@ -34,7 +34,7 @@ from shared import (
     esc,
     get_db_connection,
     RealDictCursor,
-    require_school_session,
+    require_school_session, require_admin_session,
     get_dashboard_url,
     sort_subjects_for_display,
     abbreviate_subject,
@@ -1154,7 +1154,7 @@ def timetable_plans_view(request: Request, school_id: int, created: str = None):
 
 @router.post("/api/v1/timetable/plans/create/{school_id}")
 async def create_timetable_plan(school_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1183,7 +1183,7 @@ async def create_timetable_plan(school_id: int, request: Request):
 
 @router.post("/api/v1/timetable/plans/set-active/{school_id}/{plan_id}")
 def set_active_timetable_plan(school_id: int, plan_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1206,7 +1206,7 @@ def set_active_timetable_plan(school_id: int, plan_id: int, request: Request):
 
 @router.post("/api/v1/timetable/plans/delete/{school_id}/{plan_id}")
 def delete_timetable_plan(school_id: int, plan_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1285,7 +1285,7 @@ async def duplicate_timetable_plan(school_id: int, plan_id: int, request: Reques
     everything else (slots, availability, sync rules, assignments, linked
     classes) references those two tables' own ids and must be rewritten
     to point at the new copies, not the originals."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1472,7 +1472,7 @@ def subjects_config_view(school_id: int, request: Request, education_level: str 
 
 @router.post("/api/v1/timetable/subjects-config/save/{school_id}")
 async def save_subjects_config(school_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1785,7 +1785,7 @@ async def save_timetable_days(school_id: int, request: Request, education_level:
     7 real days, not the old school-wide "count from Monday" model. A
     weekend plan and a normal weekday plan can each have their own
     completely independent day list."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1815,7 +1815,7 @@ def add_timetable_period(
     period_type: str = Form("teaching"),
     plan_id: int = Form(...),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1857,7 +1857,7 @@ def add_timetable_period(
 
 @router.post("/api/v1/timetable/periods/delete/{school_id}/{period_id}")
 def delete_timetable_period(school_id: int, period_id: int, request: Request, plan_id: int = None):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -1987,7 +1987,7 @@ def teacher_assignments_view(school_id: int, request: Request, grade_name: str, 
 
 @router.post("/api/v1/timetable/assignments/{school_id}")
 async def save_teacher_assignments(school_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2108,7 +2108,7 @@ def sync_teacher_names_into_slots(school_id: int, request: Request, grade_name: 
     co-curricular slots have no corresponding teacher_subject_assignments
     row at all, so the join simply never matches them, leaving them
     untouched automatically."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2609,7 +2609,7 @@ def custom_subjects_view(school_id: int, request: Request, education_level: str 
 
 @router.post("/api/v1/timetable/custom-subjects/add/{school_id}")
 def add_custom_subject(school_id: int, request: Request, education_level: str = Form(...), name: str = Form(...)):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2640,7 +2640,7 @@ def add_custom_subject(school_id: int, request: Request, education_level: str = 
 
 @router.post("/api/v1/timetable/custom-subjects/delete/{school_id}/{subject_id}")
 def delete_custom_subject(school_id: int, subject_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2776,7 +2776,7 @@ def add_co_curricular_activity(
     staff_user_id: str = Form(""),
     description: str = Form(""),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2797,7 +2797,7 @@ def add_co_curricular_activity(
 
 @router.post("/api/v1/timetable/co-curricular/delete/{school_id}/{activity_id}")
 def delete_co_curricular_activity(school_id: int, activity_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2897,7 +2897,7 @@ def co_curricular_roster(school_id: int, activity_id: int, request: Request, sea
 
 @router.post("/api/v1/timetable/co-curricular/roster/add/{school_id}/{activity_id}")
 def add_co_curricular_participant(school_id: int, activity_id: int, request: Request, student_id: int = Form(...), search: str = Form("")):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -2914,7 +2914,7 @@ def add_co_curricular_participant(school_id: int, activity_id: int, request: Req
 
 @router.post("/api/v1/timetable/co-curricular/roster/remove/{school_id}/{activity_id}/{student_id}")
 def remove_co_curricular_participant(school_id: int, activity_id: int, student_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3023,6 +3023,10 @@ async def save_teacher_availability(school_id: int, teacher_id: int, request: Re
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
+
+    viewer = get_current_session_user(request)
+    if viewer and viewer['role'] == 'staff' and viewer['id'] != teacher_id:
+        raise HTTPException(status_code=403, detail="You can only change your own availability.")
 
     form = await request.form()
 
@@ -3207,7 +3211,7 @@ def subject_availability_grid(school_id: int, learning_area_id: int, request: Re
 
 @router.post("/api/v1/timetable/subject-availability/update/{school_id}/{learning_area_id}")
 async def save_subject_availability(school_id: int, learning_area_id: int, request: Request, plan_id: int = None):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3374,7 +3378,7 @@ def subject_sync_rules_view(school_id: int, request: Request):
 
 @router.post("/api/v1/timetable/sync-rules/save/{school_id}/{learning_area_id}")
 def save_subject_sync_rule(school_id: int, learning_area_id: int, request: Request, day_of_week: str = Form(""), period_id: str = Form("")):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3509,7 +3513,7 @@ def class_link_rules_view(school_id: int, request: Request):
 
 @router.post("/api/v1/timetable/class-links/save/{school_id}")
 def save_class_link_rule(school_id: int, request: Request, subject_choice: int = Form(...), class_a: str = Form(...), class_b: str = Form(...)):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3539,7 +3543,7 @@ def save_class_link_rule(school_id: int, request: Request, subject_choice: int =
 
 @router.post("/api/v1/timetable/class-links/delete/{school_id}/{rule_id}")
 def delete_class_link_rule(school_id: int, rule_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3664,7 +3668,7 @@ def add_subject_constraint(
     subject_b_id: int = Form(...),
     constraint_type: str = Form(...),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -3701,7 +3705,7 @@ def delete_subject_constraint(
     education_level: str = Form(...),
     stream: str = Form(...),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -4075,7 +4079,7 @@ def test_and_generate_timetable(school_id: int, request: Request, grade_name: st
     the exact subject/teacher/reason. Only proceeds to actually generate if
     there are zero hard errors — warnings alone don't block it, but are
     shown after generating too."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -4114,7 +4118,7 @@ def test_and_generate_whole_level(school_id: int, request: Request, education_le
     the rest of the level from being processed. After every class has been
     attempted, the collision checker runs automatically as a final safety
     net, and everything is shown in one combined report."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -4238,7 +4242,7 @@ def test_and_generate_whole_school(school_id: int, request: Request):
     real clock-time overlap, not raw period_id, so a cross-level conflict
     at the same actual time is caught even though each level has its own
     separate period rows."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -4498,7 +4502,7 @@ def _preplace_shared_teacher_doubles(cur, school_id: int, education_level: str, 
 
 @router.post("/api/v1/timetable/generate/{school_id}")
 def generate_draft_timetable(school_id: int, request: Request, grade_name: str = Form(...), education_level: str = Form(...), stream: str = Form(...)):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -5461,7 +5465,7 @@ def create_blank_timetable(school_id: int, request: Request, grade_name: str = F
     """Wipes this section's timetable to a completely blank slate — every
     period free — as a starting point for building one by hand, entirely
     separate from Generate Draft (which auto-fills subjects)."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -5490,7 +5494,7 @@ def update_timetable_slot(
     period_id: int = Form(...),
     subject_choice: str = Form(""),
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
