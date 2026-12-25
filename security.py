@@ -38,8 +38,6 @@ LIMITS = {
     "/api/v1/schools/resend-verification": (60, 10, 3),
     "/api/v1/tenant/register":             (60, 3, None),
     "/api/v1/student/login":               (15, 60, 8),
-    "/api/v1/passkeys/login/options":     (15, 60, None),
-    "/api/v1/passkeys/login/verify":      (15, 60, None),
 }
 # Form field that identifies the account (default: email).
 ACCOUNT_FIELD = {"/api/v1/student/login": "phone"}
