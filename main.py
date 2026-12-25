@@ -1401,6 +1401,8 @@ from security import install_security
 
 from subscription_admin import router as subscription_admin_router
 app.include_router(subscription_admin_router)
+from subscription_gate import install_subscription_gate
+install_subscription_gate(app)
 install_security(app)
 
 # --- Timetabling module (extracted to its own file — see timetable_routes.py) ---
