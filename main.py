@@ -1398,6 +1398,9 @@ bootstrap_super_admin()
 
 # --- Server-side sessions and rate limits (see security.py) ---
 from security import install_security
+
+from subscription_admin import router as subscription_admin_router
+app.include_router(subscription_admin_router)
 install_security(app)
 
 # --- Timetabling module (extracted to its own file — see timetable_routes.py) ---
@@ -3878,6 +3881,7 @@ def superadmin_dashboard(request: Request, backup_started: str = None, backup_er
                 <a href="/superadmin/curriculum" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📚 Curriculum</a>
                 <a href="/superadmin/schemes/list" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📘 Schemes of Work</a>
                 <a href="/superadmin/active-users" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🟢 Active Users</a>
+                <a href="/superadmin/subscriptions" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">Subscriptions</a>
                 <a href="/superadmin/billing/receipts" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🧾 Receipts</a>
                 <a href="/superadmin/sms-wallets" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💬 SMS Wallets</a>
                 <a href="/superadmin/sms-test" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📨 SMS Test</a>
