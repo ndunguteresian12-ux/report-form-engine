@@ -1400,6 +1400,10 @@ bootstrap_super_admin()
 from security import install_security
 install_security(app)
 
+from passkey_routes import router as passkey_router, bootstrap_passkey_schema, login_button_html
+bootstrap_passkey_schema()
+app.include_router(passkey_router)
+
 # --- Timetabling module (extracted to its own file — see timetable_routes.py) ---
 from timetable_routes import router as timetable_router, bootstrap_timetable_schema, get_education_levels_for_school
 bootstrap_timetable_schema()
@@ -1846,6 +1850,7 @@ def login_portal():
                 </div>
                 <button type="submit" class="w-full bg-emerald-700 text-white p-3.5 rounded-lg font-black tracking-wide hover:bg-emerald-800 transition shadow-lg">Authenticate Instance</button>
             </form>
+            {login_button_html()}
 
             <div class="mt-3 text-center">
                 <a href="/forgot-password" class="text-xs font-bold text-slate-200 hover:text-white hover:underline">Forgot your password?</a>
@@ -3159,6 +3164,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                 <a href="/admin/grading-system/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📊 Grading System</a>
                 <a href="/schemes/manage/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📘 Schemes of Work</a>
                 <a href="/staff/profile/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">👤 My Profile</a>
+                <a href="/passkeys" class="underline text-xs font-bold self-center">Fingerprint login</a>
                 <a href="/logout" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">Log Out</a>
             </div>
         </header>
@@ -5342,6 +5348,7 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
                 <a href="/schemes/my-schemes/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">📘 My Schemes of Work</a>
                 <a href="/staff/wallet/{school_id}" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-xl transition">💳 My Wallet</a>
                 <a href="/staff/profile/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">👤 My Profile</a>
+                <a href="/passkeys" class="underline text-xs font-bold self-center">Fingerprint login</a>
                 <a href="/logout" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">Log Out</a>
             </div>
         </header>
@@ -10261,6 +10268,7 @@ def admin_pro_dashboard(school_id: int, request: Request):
                 <h1 class="text-base font-bold text-slate-900">👑 Admin Pro — {esc(school['name'])}</h1>
                 <p class="text-xs text-slate-400">{esc(term)} {year}</p>
             </div>
+            <a href="/passkeys" class="underline text-xs font-bold self-center">Fingerprint login</a>
             <a href="/logout" class="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-bold transition">Log Out</a>
         </header>
 

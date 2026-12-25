@@ -15,3 +15,4 @@ markupsafe
 requests
 pdfplumber
 cryptography
+webauthn==3.1.0
