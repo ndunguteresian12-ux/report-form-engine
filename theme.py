@@ -45,3 +45,36 @@ aside{background:#12233f!important}
 
 def theme_head(portal: str = "staff") -> str:
     return _STAFF + (_ADMIN if portal == "admin" else _STAFF_HEADINGS)
+
+
+_LEARNER = """<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;scroll-behavior:smooth}
+body.bg-slate-900{background:linear-gradient(160deg,#12233f 55%,#0b6b4f)!important}
+header{background:#12233f!important;position:sticky;top:0;z-index:5}
+h2{text-transform:none!important;letter-spacing:0!important;font-size:16px!important;color:#12233f!important}
+input,select,button{font-size:16px!important}
+input,select{border-radius:8px!important}
+table td,table th{padding-top:9px!important;padding-bottom:9px!important}
+tbody tr:hover{background:#f4f6f9}
+.eh-jump{display:flex;gap:8px;overflow-x:auto;padding:10px 16px}
+.eh-jump a{white-space:nowrap;border:1px solid #d9dfe7;background:#fff;color:#12233f;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #0b6b4f!important;outline-offset:2px}
+@media print{.eh-jump{display:none}}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+  const header=document.querySelector('header'), titles=[...document.querySelectorAll('h2')];
+  if(!header||titles.length<2) return;
+  const nav=document.createElement('nav'); nav.className='eh-jump'; nav.setAttribute('aria-label','Sections');
+  titles.forEach((h,i)=>{
+    h.id=h.id||'s'+i; h.style.scrollMarginTop=header.offsetHeight+12+'px';
+    const a=document.createElement('a'); a.href='#'+h.id;
+    a.textContent=h.textContent.split(/ [\\u2014(]/)[0].trim(); nav.append(a);
+  });
+  header.after(nav);
+});
+</script>"""
+
+
+def learner_head() -> str:
+    return _LEARNER

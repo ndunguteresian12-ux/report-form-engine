@@ -44,6 +44,8 @@ from shared import (
 )
 from finance_routes import _compute_balance_after
 
+from theme import learner_head
+
 router = APIRouter()
 
 # Installable as its own separate PWA — distinct name/icon/scope from the
@@ -165,6 +167,7 @@ def student_login_page(request: Request, error: str = None):
         <title>Elimu Hub | Learner Portal</title>
         {STUDENT_PWA_HEAD_SNIPPET}
         <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    {learner_head()}
     </head>
     <body class="bg-slate-900 flex items-center justify-center min-h-screen font-sans p-4">
         <div class="bg-white p-8 rounded-2xl shadow-2xl w-full max-w-sm border-t-8 border-emerald-700">
@@ -430,6 +433,7 @@ def student_dashboard(request: Request):
         <title>Elimu Hub | My Portal</title>
         {STUDENT_PWA_HEAD_SNIPPET}
         <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    {learner_head()}
     </head>
     <body class="bg-[#F7F9F8] min-h-screen">
         <header class="bg-emerald-800 px-5 py-4 flex justify-between items-center">
