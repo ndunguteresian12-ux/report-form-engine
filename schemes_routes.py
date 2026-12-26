@@ -1569,27 +1569,22 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             cur.execute("SELECT * FROM scheme_copy_rows WHERE copy_id = %s ORDER BY sort_order ASC;", (copy_id,))
             rows = cur.fetchall()
 
-    def _row_block(row_data, idx):
-        field_inputs = ""
-        for field in SCHEME_ROW_FIELDS:
-            value = esc(row_data.get(field, "") or "")
-            label = SCHEME_ROW_LABELS[field]
-            is_short = field in ("week_number", "lesson_number")
-            field_inputs += f"""
-            <div class="{'col-span-1' if is_short else 'col-span-3'}">
-                <label class="text-[11px] font-bold text-slate-500 uppercase block mb-1">{esc(label)}</label>
-                {"<input type='text' name='" + field + "_" + str(idx) + "' value='" + value + "' class='w-full border p-2 rounded-lg text-sm'>" if is_short else "<textarea name='" + field + "_" + str(idx) + "' rows='3' class='w-full border p-2 rounded-lg text-sm'>" + value + "</textarea>"}
-            </div>
-            """
-        return f"""
-        <div class="bg-white border rounded-2xl p-4 grid grid-cols-6 gap-2 relative">
-            <button type="button" onclick="this.closest('.bg-white').remove()" class="absolute top-2 right-2 text-rose-400 hover:text-rose-600 text-xs font-bold">✕ Remove</button>
-            <input type="hidden" name="row_ids" value="{idx}">
-            {field_inputs}
-        </div>
-        """
+    # One table row per lesson, with every column visible, like the printed scheme.
+    widths = {"week_number": 64, "lesson_number": 64, "strand": 130, "sub_strand": 150,
+              "learning_outcomes": 270, "learning_experiences": 270, "key_inquiry_questions": 180,
+              "learning_resources": 170, "assessment_methods": 150, "reflection": 150}
 
+    def _row_block(row_data, idx):
+        cells = "".join(
+            f'<td><textarea name="{field}_{idx}" aria-label="{esc(SCHEME_ROW_LABELS[field])}">'
+            f'{esc(row_data.get(field, "") or "")}</textarea></td>'
+            for field in SCHEME_ROW_FIELDS)
+        return (f'<tr><td class="act"><input type="hidden" name="row_ids" value="{idx}">'
+                f'<button type="button" title="Remove lesson" aria-label="Remove lesson" onclick="removeRow(this)">✕</button></td>{cells}</tr>')
+
+    head = "".join(f'<th style="width:{widths[f]}px">{esc(SCHEME_ROW_LABELS[f])}</th>' for f in SCHEME_ROW_FIELDS)
     rows_html = "".join(_row_block(r, i) for i, r in enumerate(rows))
+    blank_row = _row_block({}, "__N__")
 
     viewer = get_current_session_user(request)
     back_url = f"/schemes/manage/{school_id}" if viewer and viewer['role'] != 'staff' else f"/schemes/my-schemes/{school_id}"
@@ -1614,7 +1609,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
     <html>
     <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | {esc(copy['subject_name'])} Scheme</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
     <body class="bg-slate-100 min-h-screen p-4 sm:p-8">
-        <div class="max-w-5xl mx-auto space-y-4">
+        <div class="space-y-4">
             <a href="{back_url}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to {esc(back_label)}</a>
             <div class="bg-white p-6 rounded-2xl border shadow-xs">
                 <div class="flex items-center justify-between flex-wrap gap-2">
@@ -1642,30 +1637,44 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
                 </div>
             </details>
 
-            <form action="/api/v1/schemes/save/{school_id}/{copy_id}" method="post" class="space-y-3">
-                {rows_html or "<p class='text-slate-400 text-sm italic bg-white p-6 rounded-2xl border text-center'>No lessons yet — add one below.</p>"}
-                <button type="button" onclick="addBlankRow()" class="w-full bg-white hover:bg-slate-50 border border-dashed border-slate-300 text-slate-500 font-bold py-3 rounded-2xl text-sm transition">+ Add a Lesson</button>
-                <button type="submit" class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-3.5 rounded-xl text-sm transition shadow-lg sticky bottom-4">💾 Save Changes</button>
+            <style>
+            .sheet{{overflow:auto;max-height:78vh;background:#fff;border:1px solid #cbd5e1;border-radius:8px}}
+            .sheet table{{table-layout:fixed;width:1650px;min-width:100%;border-collapse:collapse;font-size:13px}}
+            .sheet th{{position:sticky;top:0;background:#1e293b;color:#fff;padding:8px;text-align:left;z-index:1}}
+            .sheet td{{border:1px solid #cbd5e1;vertical-align:top;padding:0}}
+            .sheet textarea{{display:block;width:100%;min-height:110px;border:0;padding:8px;resize:vertical;field-sizing:content;box-sizing:border-box}}
+            .sheet textarea:focus{{background:#ecfdf5;outline:2px solid #047857;outline-offset:-2px}}
+            .sheet .act{{text-align:center;padding-top:8px;color:#e11d48}}
+            </style>
+            <form id="scheme" action="/api/v1/schemes/save/{school_id}/{copy_id}" method="post" class="space-y-3">
+                <p class="text-xs text-slate-500">Click any cell to edit. Scroll sideways to see all columns.</p>
+                <div class="sheet"><table>
+                    <thead><tr><th style="width:36px"></th>{head}</tr></thead>
+                    <tbody id="rows">{rows_html}</tbody>
+                </table></div>
+                <button type="button" onclick="addBlankRow()" class="w-full bg-white hover:bg-slate-50 border border-dashed border-slate-300 text-slate-500 font-bold py-3 rounded-2xl text-sm">+ Add a Lesson</button>
+                <button type="submit" class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-3.5 rounded-xl text-sm shadow-lg sticky bottom-4">💾 Save Changes</button>
             </form>
+            <template id="blank"><table><tbody>{blank_row}</tbody></table></template>
         </div>
 
         <script>
-        let nextIdx = {len(rows)};
+        let nextIdx = {len(rows)}, dirty = false;
+        const form = document.getElementById('scheme');
+        form.addEventListener('input', () => dirty = true);
+        form.addEventListener('submit', () => dirty = false);
+        window.addEventListener('beforeunload', e => {{ if (dirty) e.preventDefault(); }});
+        function removeRow(button) {{
+            if (confirm('Remove this lesson?')) {{ button.closest('tr').remove(); dirty = true; }}
+        }}
         function addBlankRow() {{
-            const fields = {SCHEME_ROW_FIELDS!r};
-            const shortFields = ['week_number', 'lesson_number'];
-            const labels = {SCHEME_ROW_LABELS!r};
-            const container = document.createElement('div');
-            container.className = 'bg-white border rounded-2xl p-4 grid grid-cols-6 gap-2 relative';
-            let inner = `<button type="button" onclick="this.closest('.bg-white').remove()" class="absolute top-2 right-2 text-rose-400 hover:text-rose-600 text-xs font-bold">✕ Remove</button><input type="hidden" name="row_ids" value="${{nextIdx}}">`;
-            fields.forEach(f => {{
-                const isShort = shortFields.includes(f);
-                inner += `<div class="${{isShort ? 'col-span-1' : 'col-span-3'}}"><label class="text-[11px] font-bold text-slate-500 uppercase block mb-1">${{labels[f]}}</label>${{isShort ? `<input type='text' name='${{f}}_${{nextIdx}}' class='w-full border p-2 rounded-lg text-sm'>` : `<textarea name='${{f}}_${{nextIdx}}' rows='3' class='w-full border p-2 rounded-lg text-sm'></textarea>`}}</div>`;
-            }});
-            container.innerHTML = inner;
-            const form = document.querySelector('form[action^="/api/v1/schemes/save"]');
-            form.insertBefore(container, form.lastElementChild.previousElementSibling);
-            nextIdx++;
+            const html = document.getElementById('blank').innerHTML.replaceAll('__N__', nextIdx++);
+            const holder = document.createElement('template');
+            holder.innerHTML = html;
+            const row = holder.content.querySelector('tr');
+            document.getElementById('rows').appendChild(row);
+            row.querySelector('textarea').focus();
+            dirty = true;
         }}
         </script>
     </body>
@@ -1699,7 +1708,8 @@ async def scheme_copy_save_rows(school_id: int, copy_id: int, request: Request):
         return auth_error
     assert_can_edit_scheme_copy(request, school_id, copy_id)
 
-    form = await request.form()
+    # A full term has well over 1,000 fields, the default limit.
+    form = await request.form(max_fields=20000)
     row_ids = form.getlist("row_ids")
 
     with get_db_connection() as conn:

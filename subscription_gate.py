@@ -1,7 +1,9 @@
 """
 What an unpaid school can do (only when billing is enforced):
   admin / admin_pro : warning banner; printing and downloads go to the payment page
-  staff             : "Out of service"
+  staff             : portal stays open; marks entry, reports/analysis, printing and
+                      downloads show "Out of service". Schemes of work are unaffected,
+                      because teachers pay for their own scheme printing.
   learners, parents and super admin : unaffected
 """
 from fastapi import Request
@@ -21,8 +23,17 @@ DOWNLOADS = ("application/pdf", "text/csv", "spreadsheet", "ms-excel", "wordproc
 OUT_OF_SERVICE = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Elimu Hub | Out of service</title></head>
 <body style="font-family:system-ui,sans-serif;text-align:center;padding:64px 20px;color:#16243a">
-<h1>Out of service</h1><p>The staff portal is not available for your school. Please contact your school administrator.</p>
-<p><a href="/logout">Log out</a></p></body></html>"""
+<h1>Out of service</h1><p>Please contact your school admin.</p>
+<p><a href="javascript:history.back()">Go back</a></p></body></html>"""
+
+# Staff pages that are switched off while the school is unpaid (plus PRINT_PATHS).
+STAFF_BLOCKED = ("/staff/bulk-entry", "/admin/scores/", "/api/v1/scores/", "/admin/reports/",
+                 "/api/v1/reports/", "fix-mistagged")
+
+# Any print button or Ctrl+P on a staff page shows the message instead.
+STAFF_NO_PRINT = """<script>(function(){function no(){alert("Out of service. Please contact your school admin.")}
+window.print=no})()</script><style>@media print{body>*{display:none!important}body::before{content:
+"Out of service. Please contact your school admin.";display:block;padding:40px;font-size:20px}}</style>"""
 
 BANNER = """<div role="alert" style="background:#b91c1c;color:#fff;padding:14px 16px;text-align:center;
 font:700 15px system-ui,sans-serif">Your school's subscription is not paid. Printing and downloads are disabled
@@ -46,30 +57,38 @@ async def gate(request: Request, call_next):
     if not BILLING_ENFORCED or await run_in_threadpool(is_school_subscription_active, int(school)):
         return await call_next(request)
 
-    if role == "staff":
-        return HTMLResponse(OUT_OF_SERVICE, status_code=403)
-    if any(word in path for word in PAYING):          # admins must be able to pay and get receipts
+    if any(word in path for word in PAYING):          # paying and receipts always work
+        return await call_next(request)
+    staff = role == "staff"
+    if staff and "/schemes" in path:
         return await call_next(request)
 
     pay_page = f"/billing/subscription/{int(school)}"
-    if any(word in path for word in PRINT_PATHS):
+    if staff:
+        if any(word in path for word in STAFF_BLOCKED + PRINT_PATHS):
+            return HTMLResponse(OUT_OF_SERVICE, status_code=403)
+    elif any(word in path for word in PRINT_PATHS):
         return RedirectResponse(pay_page, status_code=303)
 
     response = await call_next(request)
     kind = response.headers.get("content-type", "").lower()
     if (any(k in kind for k in DOWNLOADS)
             or "attachment" in response.headers.get("content-disposition", "").lower()):
+        if staff:
+            return HTMLResponse(OUT_OF_SERVICE, status_code=403)
         return RedirectResponse(pay_page, status_code=303)
     if "text/html" not in kind:
         return response
 
     html = b"".join([chunk async for chunk in response.body_iterator]).decode("utf-8", "replace")
+    extra = STAFF_NO_PRINT if staff else (
+        NO_PRINT.replace("__SCHOOL__", str(int(school))) + BANNER.format(school_id=school))
     start = html.find("<body")
     if start >= 0:
         start = html.find(">", start) + 1
-        html = html[:start] + NO_PRINT.replace("__SCHOOL__", str(int(school))) + BANNER.format(school_id=school) + html[start:]
+        html = html[:start] + extra + html[start:]
     else:
-        html = NO_PRINT.replace("__SCHOOL__", str(int(school))) + BANNER.format(school_id=school) + html
+        html = extra + html
     new = Response(html, status_code=response.status_code)
     new.raw_headers = [h for h in response.raw_headers if h[0].lower() != b"content-length"] + [
         (b"content-length", str(len(new.body)).encode())]
