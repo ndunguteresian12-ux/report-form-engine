@@ -36,7 +36,9 @@ import io
 import json
 import logging
 import re
+from pathlib import Path
 
+from psycopg2.extras import execute_values
 from fastapi import APIRouter, Request, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, JSONResponse
 
@@ -46,7 +48,7 @@ from shared import (
     RealDictCursor,
     require_school_session,
     require_superadmin_session,
-    get_dashboard_url,
+
     get_current_session_user,
 )
 from schemes_routes import _normalize_match_key, can_edit_scheme_copy
@@ -186,6 +188,16 @@ _TITLE_TAIL = re.compile(r"\s+(?:in|for|to|of)\s+(?:different|various|real[ -]li
 OUTCOMES_LEAD = "By the end of the lesson, the learner should be able to:"
 EXPERIENCES_LEAD = "In groups and individually, learners are guided to:"
 
+# Kiswahili schemes are written in Kiswahili throughout.
+OUTCOMES_LEAD_SW = "Kufikia mwisho wa somo, mwanafunzi aweze:"
+EXPERIENCES_LEAD_SW = "Katika vikundi na mmoja mmoja, mwanafunzi aelekezwe:"
+_AFFECTIVE_SW = re.compile(r"^ku(changamkia|furahia|onea|thamini|chukulia|jivunia|penda|jenga|ridhia|kuza)\b", re.I)
+
+
+def _is_kiswahili(outcomes):
+    """Kiswahili outcomes all open with an infinitive ('Kueleza…', 'Kutambua…')."""
+    return bool(outcomes) and all(o.lower().startswith(("ku", "kw")) for o in outcomes)
+
 
 def _clean_text(value):
     return re.sub(r"[ \t]+", " ", (value or "").replace("\r", "")).strip()
@@ -297,17 +309,20 @@ def derive_lesson_units(sub):
     resources = _split_items(sub.get("learning_resources"))
     assessment = _split_items(sub.get("assessment_methods"))
 
+    swahili = _is_kiswahili(outcomes)
     skills = list(outcomes)
     final = None
-    if len(skills) > 1 and _AFFECTIVE.match(skills[-1]):
+    if len(skills) > 1 and (_AFFECTIVE.match(skills[-1]) or (swahili and _AFFECTIVE_SW.match(skills[-1]))):
         final = skills.pop()
     if final is None:
-        final = f"Appreciate the use of {name.lower()} in real life"
+        final = (f"Kuonea fahari umuhimu wa {name} katika maisha ya kila siku" if swahili
+                 else f"Appreciate the use of {name.lower()} in real life")
     if not skills:
         return [{"title": name, "outcomes": [], "experiences": experiences, "kiq": (questions or [""])[0],
                  "resources": resources, "assessment": assessment, "weight": 1, "incomplete": True}]
 
-    pad = f"Participate actively in learning activities on {name.lower()}"
+    pad = (f"Kushiriki kikamilifu katika shughuli za ujifunzaji kuhusu {name}" if swahili
+           else f"Participate actively in learning activities on {name.lower()}")
     groups = []
     for i in range(0, len(skills), 2):
         grp = skills[i:i + 2]
@@ -354,11 +369,14 @@ def _unit_cells(sub, unit):
     title = (unit.get("title") or "").strip()
     sub_name = (sub.get("substrand_name") or "").strip()
     sub_label = sub_name if (not title or title.lower() == sub_name.lower()) else f"{sub_name} - {title}"
+    swahili = _is_kiswahili(unit["outcomes"])
+    outcomes_lead = OUTCOMES_LEAD_SW if swahili else OUTCOMES_LEAD
+    experiences_lead = EXPERIENCES_LEAD_SW if swahili else EXPERIENCES_LEAD
     return {
         "strand": (sub.get("strand_name") or "").strip().upper(),
         "sub_strand": sub_label,
-        "learning_outcomes": (OUTCOMES_LEAD + "\n" + _bullets(unit["outcomes"])) if unit["outcomes"] else "",
-        "learning_experiences": (EXPERIENCES_LEAD + "\n" + _bullets(unit["experiences"])) if unit["experiences"] else "",
+        "learning_outcomes": (outcomes_lead + "\n" + _bullets(unit["outcomes"])) if unit["outcomes"] else "",
+        "learning_experiences": (experiences_lead + "\n" + _bullets(unit["experiences"])) if unit["experiences"] else "",
         "key_inquiry_questions": unit.get("kiq") or "",
         "learning_resources": _bullets(unit["resources"]),
         "assessment_methods": _bullets(unit["assessment"]),
@@ -1119,13 +1137,10 @@ async def scheme_builder_generate(school_id: int, request: Request):
             """, (school_id, first["subject_name"], first["grade_name"], level, stream, term, year, teacher_id, viewer["id"], weeks, lpw))
             copy_id = cur.fetchone()["id"]
 
-            for i, r in enumerate(rows):
-                cur.execute("""
-                    INSERT INTO scheme_copy_rows (copy_id, sort_order, week_number, lesson_number, strand, sub_strand, learning_outcomes,
-                                                  learning_experiences, key_inquiry_questions, learning_resources, assessment_methods, reflection)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
-                """, (copy_id, i, r["week_number"], r["lesson_number"], r["strand"], r["sub_strand"], r["learning_outcomes"],
-                      r["learning_experiences"], r["key_inquiry_questions"], r["learning_resources"], r["assessment_methods"], r["reflection"]))
+            fields = ("week_number", "lesson_number", "strand", "sub_strand", "learning_outcomes", "learning_experiences",
+                      "key_inquiry_questions", "learning_resources", "assessment_methods", "reflection")
+            execute_values(cur, f"INSERT INTO scheme_copy_rows (copy_id, sort_order, {', '.join(fields)}) VALUES %s",
+                           [(copy_id, i, *(r[f] for f in fields)) for i, r in enumerate(rows)])
             conn.commit()
 
     return RedirectResponse(url=f"/schemes/edit/{school_id}/{copy_id}?saved=1", status_code=303)
@@ -1277,20 +1292,33 @@ def _split_commas(text):
     return [o for o in out if o]
 
 
+def _builtin_blocks():
+    """kicd_data.CURRICULUM followed by the designs in kicd_designs.json. A
+    missing or broken file is logged and never blocks the other one."""
+    blocks = []
+    try:
+        from kicd_data import CURRICULUM
+        blocks += CURRICULUM
+    except ImportError:
+        logger.warning("Scheme builder: kicd_data.py not found.")
+    try:
+        with open(Path(__file__).with_name("kicd_designs.json"), encoding="utf-8") as f:
+            blocks += json.load(f)
+    except (OSError, ValueError):
+        logger.exception("Scheme builder: kicd_designs.json could not be loaded.")
+    return blocks
+
+
 def seed_builtin_curriculum():
-    """Loads kicd_data.CURRICULUM into the library, ONCE per subject/grade.
+    """Loads the built-in designs (see _builtin_blocks) into the library, ONCE per subject/grade.
     A seed log records what has been loaded, so a restart never re-adds a
     sub-strand the super admin deleted and never touches one they edited;
     rows already in the library are always left as they are."""
-    try:
-        from kicd_data import CURRICULUM
-    except ImportError:
-        return 0
     cap = lambda x: x[:1].upper() + x[1:]
     added = 0
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            for block in CURRICULUM:
+            for block in _builtin_blocks():
                 level = block.get("level")
                 if level not in CURRICULUM_LEVELS:
                     continue
@@ -1298,20 +1326,28 @@ def seed_builtin_curriculum():
                 cur.execute("SELECT 1 FROM curriculum_seed_log WHERE seed_key = %s;", (key,))
                 if cur.fetchone():
                     continue
+                # A subject the school system already holds (CSV import, mined
+                # masters, hand edits) is left alone, so nothing is duplicated.
+                # Not logged: delete it in the library and restart to load this.
+                cur.execute("SELECT 1 FROM curriculum_strands WHERE education_level = %s AND grade_key = %s AND subject_key = %s LIMIT 1;",
+                            (level, _normalize_match_key(block["grade"]), _normalize_match_key(block["subject"])))
+                if cur.fetchone():
+                    logger.warning("Scheme builder: %s %s is already in the library; built-in design not loaded.", block["grade"], block["subject"])
+                    continue
                 for strand in block["strands"]:
                     for sub in strand["subs"]:
                         _upsert_substrand(
-                            cur, level, block["grade"], block["subject"], f"{strand['no']}.0", strand["name"], f"{strand['no']}.{sub['no']}", sub["name"],
+                            cur, level, block["grade"], block["subject"], f"{strand['no']}.0", strand["name"], sub["no"] if "." in str(sub["no"]) else f"{strand['no']}.{sub['no']}", sub["name"],
                             max(1, min(MAX_LESSONS_PER_SUBSTRAND, int(sub.get("lessons") or 4))),
                             {"outcomes": "\n".join(cap(o) for o in sub.get("outcomes", [])),
                              "experiences": "\n".join(cap(e) for e in sub.get("experiences", [])),
                              "kiq": "\n".join(sub.get("kiqs", [])),
-                             "resources": "\n".join(cap(r) for r in _split_commas(sub.get("resources", ""))),
-                             "assessment": "\n".join(a.strip() for a in (sub.get("assessment") or "").split(";") if a.strip())},
+                             "resources": "\n".join(cap(r) for r in (sub["resources"] if isinstance(sub.get("resources"), list) else _split_commas(sub.get("resources", "")))),
+                             "assessment": "\n".join(a.strip() for a in (sub["assessment"] if isinstance(sub.get("assessment"), list) else (sub.get("assessment") or "").split(";")) if a.strip())},
                             "skip")
                         added += 1
                 cur.execute("INSERT INTO curriculum_seed_log (seed_key) VALUES (%s) ON CONFLICT DO NOTHING;", (key,))
-            conn.commit()
+                conn.commit()   # per subject, so one bad block cannot undo the rest
     return added
 
 

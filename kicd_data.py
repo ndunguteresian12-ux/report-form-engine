@@ -2,7 +2,7 @@
 kicd_data.py — built-in KICD curriculum content for the Scheme of Work builder.
 
 Plain data, no logic. Loaded into the `kicd_substrands` table at startup by
-kicd_library.py (rows a Super Admin has edited or imported are never
+scheme_builder_routes.py (rows a Super Admin has edited or imported are never
 overwritten by this file).
 
 How to read it: CURRICULUM is a list of subject/grade blocks. Each block has
@@ -669,3 +669,16 @@ CURRICULUM = [
         ],
     },
 ]
+
+
+# ----------------------------------------------------------------------
+# Grade 7-9 designs extracted from the KICD PDFs live in kicd_designs.json
+# (kept out of this file only because of their size). A subject/grade that
+# is already hand-written above takes priority.
+# ----------------------------------------------------------------------
+import json as _json
+import os as _os
+
+with open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "kicd_designs.json"), encoding="utf-8") as _f:
+    _have = {(b["grade"], b["subject"]) for b in CURRICULUM}
+    CURRICULUM += [b for b in _json.load(_f) if (b["grade"], b["subject"]) not in _have]
