@@ -1401,6 +1401,7 @@ from security import install_security
 
 from subscription_admin import router as subscription_admin_router
 app.include_router(subscription_admin_router)
+from marks_draft import marks_draft_js
 from theme import theme_head
 from subscription_gate import install_subscription_gate
 install_subscription_gate(app)
@@ -7971,7 +7972,7 @@ def educators_bulk_entry_grid(
 
         {marks_tools_panel_html}
 
-        <form id="marksForm" action="/api/v1/scores/bulk-save/{school_id}" method="post" class="bg-white rounded-2xl border shadow-xs overflow-hidden" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){{b.disabled=true; b.textContent='Saving...'; b.style.opacity='0.7';}}">
+        <form id="marksForm" data-period="{esc(active_term)} {active_year}" action="/api/v1/scores/bulk-save/{school_id}" method="post" class="bg-white rounded-2xl border shadow-xs overflow-hidden" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){{b.disabled=true; b.textContent='Saving...'; b.style.opacity='0.7';}}">
             <input type="hidden" name="grade_name" value="{esc(grade_name)}">
             <input type="hidden" name="education_level" value="{esc(education_level)}">
             <input type="hidden" name="stream" value="{esc(stream)}">
@@ -8024,6 +8025,7 @@ def educators_bulk_entry_grid(
                 document.getElementById('noSearchResults').classList.toggle('hidden', visibleCount !== 0 || rows.length === 0);
             }}
         </script>
+    {marks_draft_js()}
     </body>
     </html>
     """
