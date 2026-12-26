@@ -1401,6 +1401,7 @@ from security import install_security
 
 from subscription_admin import router as subscription_admin_router
 app.include_router(subscription_admin_router)
+from theme import theme_head
 from subscription_gate import install_subscription_gate
 install_subscription_gate(app)
 install_security(app)
@@ -1810,59 +1811,53 @@ def sitemap_xml():
 
 @app.get("/login", response_class=HTMLResponse)
 def login_portal():
-    return f"""
-    <!DOCTYPE html>
+    return f"""<!DOCTYPE html>
     <html lang="en">
     <head>
         <meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="icon" href="{ELIMU_HUB_ICON_DATA_URI}">
         <title>Elimu Hub | School Management System for Kenyan CBC Schools</title>
         <meta name="description" content="Elimu Hub is a school management platform built for Kenyan CBC schools — timetabling, fee management, marks entry, and schemes of work in one place.">
         {PWA_HEAD_SNIPPET}
-        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
         <style>
-            /* Browsers force their own opaque background on autofilled
-               fields (email/password), ignoring any background-color set
-               via CSS classes — this is the only reliable override,
-               using a huge inset shadow to visually replace it. */
-            input:-webkit-autofill, input:-webkit-autofill:hover,
-            input:-webkit-autofill:focus, input:-webkit-autofill:active {{
-                -webkit-box-shadow: 0 0 0 1000px rgba(255,255,255,0.7) inset;
-                box-shadow: 0 0 0 1000px rgba(255,255,255,0.7) inset;
-            }}
+            *{{box-sizing:border-box}}
+            body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;color:#16243a;
+                 font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:linear-gradient(160deg,#12233f 55%,#0b6b4f)}}
+            main{{width:100%;max-width:390px;background:#fff;border-radius:14px;padding:32px 26px;box-shadow:0 30px 60px -25px rgba(0,0,0,.6);animation:in .35s ease both}}
+            img{{display:block;width:56px;height:56px;margin:0 auto 10px;border-radius:12px}}
+            h1{{margin:0;text-align:center;font:700 26px Cambria,Georgia,serif}}
+            p{{text-align:center;font-size:14px;color:#5b6b82}}
+            label{{display:block;font-size:14px;font-weight:600;margin:14px 0 6px}}
+            input{{width:100%;padding:13px;font-size:16px;border:1px solid #cbd5e1;border-radius:8px}}
+            input:focus,button:focus-visible,a:focus-visible{{outline:3px solid #0b6b4f;outline-offset:1px}}
+            .pw{{position:relative}} .pw input{{padding-right:68px}}
+            .pw button{{position:absolute;right:6px;top:8px;border:0;background:none;color:#0b6b4f;font-weight:700;padding:8px}}
+            .go{{width:100%;margin-top:20px;padding:14px;border:0;border-radius:8px;background:#0b6b4f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}}
+            a{{color:#0b6b4f;font-weight:700;text-decoration:none}}
+            #err{{color:#b91c1c}}
+            @keyframes in{{from{{opacity:0;transform:translateY(10px)}}}}
+            @media (prefers-reduced-motion:reduce){{main{{animation:none}}}}
         </style>
     </head>
-    <body class="bg-slate-900 bg-cover bg-center flex items-center justify-center h-screen font-sans" style="background-image: linear-gradient(rgba(15,23,42,0.80), rgba(15,23,42,0.88)), url('data:image/jpeg;base64,{REGISTRATION_BG_IMAGE_B64}');">
-        <div class="bg-transparent p-8 rounded-2xl shadow-2xl w-full max-w-md border-2 border-t-8 border-white/40 border-t-emerald-500">
-            <img src="{ELIMU_HUB_ICON_DATA_URI}" alt="Elimu Hub" class="w-14 h-14 mx-auto mb-3 rounded-2xl shadow-sm" />
-            <h2 class="text-2xl font-black text-center text-white mb-2">Elimu Hub</h2>
-            <p class="text-xs font-bold text-center text-slate-200 mb-6">Enterprise Institutional Gateway Node</p>
-            
-            <form action="/api/v1/auth/login" method="post" class="space-y-4">
-                <div>
-                    <label class="block text-xs font-bold uppercase text-white tracking-wider">Access Email</label>
-                    <input type="email" name="email" class="w-full p-3 border-2 border-white/50 rounded-lg mt-1 bg-transparent text-white font-bold focus:ring-2 focus:ring-emerald-500 outline-none" required>
+    <body>
+        <main>
+            <img src="{ELIMU_HUB_ICON_DATA_URI}" alt="">
+            <h1>Elimu Hub</h1>
+            <p>School login</p>
+            <p id="err" role="alert"></p>
+            <form action="/api/v1/auth/login" method="post">
+                <label for="email">Email</label>
+                <input type="email" name="email" id="email" autocomplete="username" required>
+                <label for="loginPasswordField">Password</label>
+                <div class="pw">
+                    <input type="password" name="password" id="loginPasswordField" autocomplete="current-password" required>
+                    <button type="button" onclick="const f=document.getElementById('loginPasswordField'),h=f.type==='password';f.type=h?'text':'password';this.textContent=h?'Hide':'Show'">Show</button>
                 </div>
-                <div>
-                    <label class="block text-xs font-bold uppercase text-white tracking-wider">Security Passphrase</label>
-                    <div class="relative mt-1">
-                        <input type="password" name="password" id="loginPasswordField" class="w-full p-3 pr-11 border-2 border-white/50 rounded-lg bg-transparent text-white font-bold focus:ring-2 focus:ring-emerald-500 outline-none" required>
-                        <button type="button" onclick="const f=document.getElementById('loginPasswordField'); const isHidden=f.type==='password'; f.type=isHidden?'text':'password'; this.textContent=isHidden?'Hide':'Show';" class="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-200 hover:text-white">Show</button>
-                    </div>
-                </div>
-                <button type="submit" class="w-full bg-emerald-700 text-white p-3.5 rounded-lg font-black tracking-wide hover:bg-emerald-800 transition shadow-lg">Authenticate Instance</button>
+                <button type="submit" class="go">Log in</button>
             </form>
-
-            <div class="mt-3 text-center">
-                <a href="/forgot-password" class="text-xs font-bold text-slate-200 hover:text-white hover:underline">Forgot your password?</a>
-            </div>
-            
-            <div class="mt-6 border-t border-white/30 pt-4 text-center">
-                <p class="text-xs font-bold text-slate-200">
-                    New Institution? 
-                    <a href="/register" class="text-emerald-400 font-black hover:underline ml-1">Register Self-Service Account Node</a>
-                </p>
-            </div>
-        </div>
+            <p><a href="/forgot-password">Forgot your password?</a></p>
+            <p>New school? <a href="/register">Register your school</a></p>
+        </main>
+        <script>document.getElementById('err').textContent=new URLSearchParams(location.search).get('error')||''</script>
     </body>
     </html>
     """
@@ -5327,6 +5322,7 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
         <style>body {{ font-family: 'Plus Jakarta Sans', sans-serif; }}</style>
+        {theme_head()}
     </head>
     <body class="bg-[#F8FAFC] text-slate-800 antialiased min-h-full flex flex-col relative">
         {TOAST_CONTAINER_HTML}
@@ -5361,7 +5357,7 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
                 <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">🏫 Your Classroom Cohorts</h2>
                 {f'<a href="/admin/student/new/{school_id}" class="bg-indigo-900 hover:bg-indigo-800 text-white text-xs px-3.5 py-2 rounded-xl font-semibold transition shadow-xs">+ Register New Student</a>' if can_register_students else ''}
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            <div id="classes" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                 {class_blocks_html or "<p class='text-slate-400 text-xs italic col-span-full text-center py-8 bg-white border border-dashed rounded-2xl'>No classes have been set up for this school yet.</p>"}
             </div>
 
