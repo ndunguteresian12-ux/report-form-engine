@@ -10257,7 +10257,7 @@ def admin_pro_dashboard(school_id: int, request: Request):
     return HTMLResponse(f"""
     <!DOCTYPE html>
     <html>
-    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Admin Pro</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Admin Pro</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>{theme_head("pro")}</head>
     <body class="bg-[#F7F9F8] min-h-screen">
         <header class="bg-white border-b px-6 sm:px-8 py-4 flex justify-between items-center">
             <div>

@@ -78,3 +78,39 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 def learner_head() -> str:
     return _LEARNER
+
+
+# Tables and "saved" notices, shared by the admin, teacher and Admin Pro pages.
+_POLISH = """<style>
+table{border-collapse:collapse}
+table th{font-weight:700;color:#12233f;background:#eef2f7}
+table td,table th{padding:10px 12px!important}
+table tbody tr{border-bottom:1px solid #e3e8ef}
+table tbody tr:hover{background:#f4f7fb}
+.eh-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:100;background:#0b6b4f;color:#fff;
+padding:12px 20px;border-radius:8px;font-weight:700;box-shadow:0 12px 30px -12px rgba(0,0,0,.5)}
+@media print{.eh-toast{display:none}}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+  const q=new URLSearchParams(location.search);
+  const text={student_added:'Learner saved',staff_added:'Staff member saved',saved:'Changes saved'};
+  const key=Object.keys(text).find(k=>q.get(k)); if(!key) return;
+  const t=document.createElement('div'); t.className='eh-toast'; t.setAttribute('role','status');
+  t.textContent=text[key]; document.body.append(t); setTimeout(()=>t.remove(),3500);
+});
+</script>"""
+
+# Admin Pro keeps its white header, with a navy accent.
+_PRO = """<style>
+body{background:#f4f6f9!important;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+header{border-top:5px solid #12233f;flex-wrap:wrap;gap:12px}
+h2{text-transform:none!important;letter-spacing:0!important;font-size:16px!important;color:#12233f!important}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #0b6b4f!important;outline-offset:2px}
+</style>"""
+
+_base_head = theme_head
+
+
+def theme_head(portal: str = "staff") -> str:
+    return (_PRO if portal == "pro" else _base_head(portal)) + _POLISH
