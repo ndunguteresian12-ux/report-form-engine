@@ -3128,6 +3128,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
         <style>body {{ font-family: 'Plus Jakarta Sans', sans-serif; }}</style>
+    {theme_head("admin")}
     </head>
     <body class="bg-[#F7F8FB] text-slate-800 antialiased min-h-full flex flex-col relative">
         {TOAST_CONTAINER_HTML}
@@ -3235,7 +3236,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                         <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">🏫 Classroom Cohorts Grouping</h2>
                         <a href="/admin/student/new/{school_id}" class="bg-indigo-900 hover:bg-indigo-800 text-white text-xs px-3.5 py-2 rounded-xl font-semibold transition shadow-xs">+ Register New Student</a>
                     </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                    <div id="classes" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                         {class_blocks_html or "<p class='text-slate-400 text-xs italic col-span-full text-center py-8 bg-white border border-dashed rounded-2xl'>No registered student profiles logged inside streams.</p>"}
                     </div>
                 </div>
