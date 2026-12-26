@@ -16,8 +16,10 @@
 // network, exactly like a normal website — if there's no connection,
 // the request fails visibly instead of silently serving old data.
 
-const CACHE_NAME = 'elimu-hub-static-v1';
+const CACHE_NAME = 'elimu-hub-static-v2';
+const OFFLINE_PAGE = '/static/offline.html';
 const STATIC_ASSETS = [
+    OFFLINE_PAGE,
     '/static/manifest.json',
     '/static/icon-192.png',
     '/static/icon-512.png',
@@ -41,7 +43,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((names) =>
             Promise.all(
                 names
-                    .filter((name) => name !== CACHE_NAME)
+                    .filter((name) => name.startsWith('elimu-hub-static-') && name !== CACHE_NAME)
                     .map((name) => caches.delete(name))
             )
         ).then(() => self.clients.claim())
@@ -54,6 +56,14 @@ self.addEventListener('fetch', (event) => {
     // Only ever serve from cache for the exact static assets listed
     // above. Everything else — every real app page — passes straight
     // through to the network, untouched.
+    // Pages still always come from the network. Only when that fails is the
+    // offline notice shown; no page containing records is ever stored.
+    if (event.request.mode === 'navigate' && event.request.method === 'GET') {
+        event.respondWith(
+            fetch(event.request).catch(() => caches.match(OFFLINE_PAGE))
+        );
+        return;
+    }
     if (STATIC_ASSETS.includes(url.pathname)) {
         event.respondWith(
             caches.match(event.request).then((cached) => cached || fetch(event.request))

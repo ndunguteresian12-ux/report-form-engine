@@ -10,8 +10,10 @@
 // real page (login, dashboard, and anything added to it later) always
 // goes straight to the network.
 
-const CACHE_NAME = 'elimu-learner-static-v1';
+const CACHE_NAME = 'elimu-learner-static-v2';
+const OFFLINE_PAGE = '/static/offline.html';
 const STATIC_ASSETS = [
+    OFFLINE_PAGE,
     '/static/student-manifest.json',
     '/static/icon-192.png',
     '/static/icon-512.png',
@@ -29,7 +31,7 @@ self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((names) =>
             Promise.all(
-                names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))
+                names.filter((name) => name.startsWith('elimu-learner-static-') && name !== CACHE_NAME).map((name) => caches.delete(name))
             )
         ).then(() => self.clients.claim())
     );
@@ -37,6 +39,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
+    // Pages still always come from the network. Only when that fails is the
+    // offline notice shown; no page containing records is ever stored.
+    if (event.request.mode === 'navigate' && event.request.method === 'GET') {
+        event.respondWith(
+            fetch(event.request).catch(() => caches.match(OFFLINE_PAGE))
+        );
+        return;
+    }
     if (STATIC_ASSETS.includes(url.pathname)) {
         event.respondWith(
             caches.match(event.request).then((cached) => cached || fetch(event.request))
