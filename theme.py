@@ -5,9 +5,8 @@ _STAFF = """<style>
 body{background:#f4f6f9!important;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 header{background:var(--navy)!important;flex-wrap:wrap;gap:12px;padding-left:clamp(14px,3vw,32px)!important;padding-right:clamp(14px,3vw,32px)!important}
 header>div:last-child{flex-wrap:wrap}
-header a[href]{background:rgba(255,255,255,.09)!important;color:#fff!important;border:1px solid rgba(255,255,255,.18)!important;border-radius:8px!important;transition:background .15s}
-header a[href]:hover{background:rgba(255,255,255,.2)!important}
-main h2,body h2{text-transform:none!important;letter-spacing:0!important;font-size:16px!important;color:var(--navy)!important}
+header a[href]:not([href^="/billing"]){background:rgba(255,255,255,.09)!important;color:#fff!important;border:1px solid rgba(255,255,255,.18)!important;border-radius:8px!important;transition:background .15s}
+header a[href]:not([href^="/billing"]):hover{background:rgba(255,255,255,.2)!important}
 #classes>*{border-radius:10px!important;border-color:var(--line)!important;transition:box-shadow .2s,transform .2s;animation:rise .3s ease both}
 #classes>*:hover{transform:translateY(-2px);box-shadow:0 10px 24px -14px rgba(18,35,63,.45)}
 .eh-tools{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:12px}
@@ -34,5 +33,15 @@ document.addEventListener('DOMContentLoaded',()=>{
 </script>"""
 
 
-def theme_head() -> str:
-    return _STAFF
+# Headings are only recoloured where they sit on a light background.
+_STAFF_HEADINGS = "<style>h2{text-transform:none!important;letter-spacing:0!important;font-size:16px!important;color:#12233f!important}</style>"
+
+# The admin sidebar is dark and keeps its own heading colours.
+_ADMIN = """<style>
+aside{background:#12233f!important}
+#classes .bg-indigo-900,#classes~* .bg-indigo-900{background:#12233f!important}
+</style>"""
+
+
+def theme_head(portal: str = "staff") -> str:
+    return _STAFF + (_ADMIN if portal == "admin" else _STAFF_HEADINGS)
