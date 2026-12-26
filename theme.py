@@ -114,3 +114,50 @@ _base_head = theme_head
 
 def theme_head(portal: str = "staff") -> str:
     return (_PRO if portal == "pro" else _base_head(portal)) + _POLISH
+
+
+# Dark mode. Screen only, so printed pages stay black on white.
+def _dark_css() -> str:
+    d = "html.eh-dark "
+    colors = ("slate", "gray", "emerald", "green", "teal", "indigo", "violet", "purple", "blue", "sky",
+              "amber", "yellow", "orange", "rose", "red")
+    def pick(prefix, shades):
+        return ",".join(f'{d}[class^="{prefix}-{c}-{s}"],{d}[class*=" {prefix}-{c}-{s}"]' for c in colors for s in shades)
+    return ("<style>@media screen{"
+            "html.eh-dark{color-scheme:dark}"
+            f"{d}body{{background:#0d1524!important;color:#dbe4f0!important}}"
+            f"{d}.bg-white,{d}.eh-jump a,{d}table{{background-color:#162235!important;color:#dbe4f0}}"
+            + pick("bg", (50, 100)) + "{background-color:#1e2c44!important}"
+            + pick("text", (600, 700, 800, 900, 950)) + "{color:#cfdaea!important}"
+            + pick("border", (50, 100, 200, 300)) + "{border-color:#2c3d5a!important}"
+            f"{d}h1,{d}h2,{d}h3,{d}table th,{d}.eh-tools strong,{d}.eh-jump a{{color:#eef3fa!important}}"
+            f"{d}table th{{background:#22324d!important}}"
+            f"{d}table tbody tr:hover{{background:#1e2c44!important}}"
+            f"{d}input,{d}select,{d}textarea{{background:#0f1a2c!important;color:#eef3fa!important;border-color:#33466a!important}}"
+            "}.eh-mode{position:fixed;left:14px;bottom:14px;z-index:90;padding:10px 14px;border-radius:999px;border:1px solid #64748b;"
+            "background:#12233f;color:#fff;font:700 13px system-ui;cursor:pointer}@media print{.eh-mode{display:none}}</style>")
+
+
+_DARK = _dark_css() + """<script>
+(function(){
+  const root=document.documentElement; let saved=null;
+  try{saved=localStorage.getItem('ehTheme')}catch(e){}
+  root.classList.toggle('eh-dark', saved==='dark');   // applied before the page paints
+  document.addEventListener('DOMContentLoaded',()=>{
+    const b=document.createElement('button'); b.type='button'; b.className='eh-mode';
+    const label=()=>b.textContent=root.classList.contains('eh-dark')?'☀ Light':'☾ Dark';
+    b.onclick=()=>{const on=root.classList.toggle('eh-dark');try{localStorage.setItem('ehTheme',on?'dark':'light')}catch(e){}label()};
+    label(); document.body.append(b);
+  });
+})();
+</script>"""
+
+_light_theme_head, _light_learner_head = theme_head, learner_head
+
+
+def theme_head(portal: str = "staff") -> str:
+    return _light_theme_head(portal) + _DARK
+
+
+def learner_head() -> str:
+    return _light_learner_head() + _DARK
