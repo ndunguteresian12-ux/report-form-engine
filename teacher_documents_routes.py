@@ -33,7 +33,27 @@ def _ensure_table(cur):
             copy_id INTEGER NOT NULL REFERENCES scheme_copies(id) ON DELETE CASCADE,
             week TEXT NOT NULL, lesson TEXT NOT NULL, date_taught DATE,
             work_done TEXT, reflection TEXT, PRIMARY KEY (copy_id, week, lesson));
+        CREATE TABLE IF NOT EXISTS lesson_plan_edits (
+            copy_id INTEGER NOT NULL REFERENCES scheme_copies(id) ON DELETE CASCADE,
+            week TEXT NOT NULL, lesson TEXT NOT NULL, field TEXT NOT NULL,
+            content TEXT NOT NULL, PRIMARY KEY (copy_id, week, lesson, field));
     """)
+
+
+def _numbered(rows):
+    """Lessons only (breaks and exams have no outcomes). Imported schemes often
+    have a blank lesson number: give those the next free one in that week."""
+    rows = [r for r in rows if (r["lesson_number"] or "").strip() or (r["learning_outcomes"] or "").strip()]
+    used = {_key(r) for r in rows}
+    for r in rows:
+        week, lesson = _key(r)
+        if not lesson:
+            n = 1
+            while (week, str(n)) in used:
+                n += 1
+            r["lesson_number"] = str(n)
+            used.add((week, str(n)))
+    return rows
 
 
 def _load(request, school_id, copy_id):
@@ -49,7 +69,7 @@ def _load(request, school_id, copy_id):
             school = (cur.fetchone() or {}).get("name") or ""
             staff = _staff_record(cur, school_id, copy, get_current_session_user(request))
             cur.execute("SELECT * FROM scheme_copy_rows WHERE copy_id = %s ORDER BY sort_order;", (copy_id,))
-            rows = [r for r in cur.fetchall() if (r["lesson_number"] or "").strip()]  # skips breaks and exams
+            rows = _numbered(cur.fetchall())
             cur.execute("SELECT * FROM records_of_work WHERE copy_id = %s;", (copy_id,))
             records = {(r["week"], r["lesson"]): r for r in cur.fetchall()}
         conn.commit()
@@ -110,7 +130,12 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
     week = week if week in weeks or week == "all" else (weeks[0] if weeks else "")
     grade = re.search(r"\d+", copy["grade_name"] or "")
     number = int(grade.group()) if grade else 7
-    minutes = 30 if number <= 3 else 35 if number <= 6 else 40
+    minutes = 30 if "PP" in (copy["grade_name"] or "").upper() or number <= 3 else 35 if number <= 6 else 40
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT week, lesson, field, content FROM lesson_plan_edits WHERE copy_id = %s;", (copy_id,))
+            edits = {(w, l, f): c for w, l, f, c in cur.fetchall()}
 
     plans = []
     for row in rows:
@@ -133,11 +158,18 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
                else "Summarise the key points and check that the outcomes have been achieved.")
         extended = (f"Wanafunzi waendelee kujifunza kuhusu {row['strand']} nyumbani." if swahili
                     else "Learners practise what they have learnt at home and report in the next lesson.")
+        def box(field, default, tag="p", css="", attrs=""):
+            saved = edits.get((*_key(row), field))
+            inner = esc(saved) if saved is not None else default
+            style = ' style="white-space:pre-line"' if saved is not None else ""
+            return (f'<{tag} class="{css}" contenteditable data-w="{esc(_key(row)[0])}" data-l="{esc(_key(row)[1])}" '
+                    f'data-f="{field}"{style} {attrs}>{inner}</{tag}>')
+
         plans.append(f"""<section class="sheet"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
 <p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])}</p>
 <table><tr><th>Learning area</th><th>Grade</th><th>Date</th><th>Time</th><th>Roll</th></tr>
 <tr><td>{esc(copy['subject_name'])}</td><td>{esc(copy['grade_name'])} {esc(copy.get('stream'))}</td>
-<td contenteditable>{date.strftime('%d/%m/%Y') if date else ''}</td><td contenteditable>{minutes} minutes</td><td contenteditable></td></tr></table>
+{box('date', date.strftime('%d/%m/%Y') if date else '', 'td')}{box('time', f'{minutes} minutes', 'td')}{box('roll', '', 'td')}</tr></table>
 <p><b>Term:</b> {esc(copy['term'])} &nbsp; <b>Year:</b> {esc(copy['year'])} &nbsp; <b>Week:</b> {esc(_key(row)[0])} &nbsp; <b>Lesson:</b> {esc(_key(row)[1])}</p>
 <h3>Strand</h3><p>{esc(row['strand'])}</p><h3>Sub-strand</h3><p>{esc(row['sub_strand'])}</p>
 <h3>Specific learning outcomes</h3><p style="white-space:pre-line">{esc(row['learning_outcomes'])}</p>
@@ -146,19 +178,51 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
 <h3>Pertinent and contemporary issues</h3>{listing(extra.get('p'))}
 <h3>Learning resources</h3>{listing(_bullets(row['learning_resources']))}
 <h3>Organisation of learning</h3>
-<p><b>Introduction (5 minutes)</b></p><p contenteditable>{esc(intro)}</p>
-<p><b>Lesson development ({minutes - 10} minutes)</b></p><div contenteditable>{steps_html}</div>
-<p><b>Conclusion (5 minutes)</b></p><p contenteditable>{esc(end)}</p>
-<h3>Extended activity</h3><p contenteditable>{esc(extended)}</p>
+<p><b>Introduction (5 minutes)</b></p>{box('intro', esc(intro))}
+<p><b>Lesson development ({minutes - 10} minutes)</b></p>{box('steps', steps_html, 'div')}
+<p><b>Conclusion (5 minutes)</b></p>{box('end', esc(end))}
+<h3>Extended activity</h3>{box('extended', esc(extended))}
 <h3>Assessment</h3>{listing(_bullets(row['assessment_methods']))}
-<h3>Reflection on the lesson</h3><p class="fill" contenteditable>{esc(record.get('reflection'))}</p><p class="fill" contenteditable></p></section>""")
+<h3>Reflection on the lesson</h3>{box('reflection', esc(record.get('reflection')), css='fill')}</section>""")
 
     options = "".join(f'<option value="{esc(w)}"{" selected" if w == week else ""}>Week {esc(w)}</option>' for w in weeks)
     toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
 <a href="/schemes/documents/{school_id}/{copy_id}/record">Record of work</a>
 <form method="get"><select name="week" onchange="this.form.submit()">{options}<option value="all"{" selected" if week == "all" else ""}>All weeks</option></select></form>
-<span>Text typed on a plan prints but is not saved.</span>"""
-    return _page(school, "Lesson plans", toolbar, "".join(plans) or "<p>This scheme has no lessons yet.</p>")
+<button type="button" id="save">Save changes</button><span id="msg" role="status"></span>"""
+    script = """<script>
+(()=>{const changed=new Set(), msg=document.getElementById('msg');
+document.addEventListener('input',e=>{if(e.target.dataset.f){changed.add(e.target);msg.textContent='Not saved yet'}});
+document.getElementById('save').onclick=async()=>{
+  const items=[...changed].map(el=>({week:el.dataset.w,lesson:el.dataset.l,field:el.dataset.f,content:el.innerText.trim()}));
+  try{const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(items)});
+    if(!r.ok||r.redirected) throw 0; changed.clear(); msg.textContent='Saved.'}
+  catch(e){msg.textContent='Could not save. Your text is still here; check the connection or log in again in another tab.'}};
+addEventListener('beforeunload',e=>{if(changed.size)e.preventDefault()});})();
+</script>"""
+    return _page(school, "Lesson plans", toolbar, ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script)
+
+
+@router.post("/schemes/documents/{school_id}/{copy_id}/lessons")
+async def save_lesson_plans(school_id: int, copy_id: int, request: Request):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    rows = _load(request, school_id, copy_id)[3]  # also checks this teacher may edit
+    planned = {_key(r) for r in rows}
+    allowed = {"date", "time", "roll", "intro", "steps", "end", "extended", "reflection"}
+    items = await request.json()
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            for item in items[:3000]:
+                key = (str(item.get("week")), str(item.get("lesson")))
+                if key in planned and item.get("field") in allowed:
+                    cur.execute("""
+                        INSERT INTO lesson_plan_edits (copy_id, week, lesson, field, content) VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (copy_id, week, lesson, field) DO UPDATE SET content = EXCLUDED.content;
+                    """, (copy_id, *key, item["field"], str(item.get("content") or "")[:5000]))
+        conn.commit()
+    return {"saved": True}
 
 
 @router.get("/schemes/documents/{school_id}/{copy_id}/record", response_class=HTMLResponse)

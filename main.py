@@ -11369,3 +11369,6 @@ def internal_school_info(school_id: int, request: Request):
         "admin_phone": admin_row['phone_number'] if admin_row else None,
         "grade_levels": grade_levels,
     }
+# Signed login cookies. Keep this last, so it runs before everything else.
+from session_guard import SignedSessionCookies
+app.add_middleware(SignedSessionCookies)
