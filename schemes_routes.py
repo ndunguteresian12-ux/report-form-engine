@@ -28,6 +28,7 @@ import os
 import re
 import logging
 import urllib.parse
+from kiswahili import translate
 from fastapi import APIRouter, Request, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -1616,7 +1617,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             price = get_billing_settings()["scheme_print_amount"]
             print_button = f'<a href="/schemes/pay/{school_id}/{copy_id}" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🔒 Unlock Print (KES {price:,.0f})</a>'
 
-    return f"""
+    return translate(copy["subject_name"], f"""
     <!DOCTYPE html>
     <html>
     <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | {esc(copy['subject_name'])} Scheme</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
@@ -1676,7 +1677,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
         </script>
     </body>
     </html>
-    """
+    """)
 
 
 @router.post("/api/v1/schemes/save/{school_id}/{copy_id}")
@@ -1792,7 +1793,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </tr>
         """
 
-    return f"""
+    return translate(copy["subject_name"], f"""
     <!DOCTYPE html>
     <html>
     <head>
@@ -1854,7 +1855,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </div>
     </body>
     </html>
-    """
+    """)
 
 
 # Lesson plans and records of work (imported last: that module uses helpers defined above).

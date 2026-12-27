@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from psycopg2.extras import RealDictCursor
 
 from shared import get_db_connection, require_school_session, get_current_session_user
+from kiswahili import translate
 from schemes_routes import assert_can_edit_scheme_copy, _staff_record
 
 router = APIRouter()
@@ -118,8 +119,8 @@ _PLAN_CSS = """<style>
 </style>"""
 
 
-def _page(school, title, toolbar, body, landscape=False):
-    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+def _page(school, title, toolbar, body, landscape=False, subject=""):
+    return HTMLResponse(translate(subject, f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(school)}</title><style>
 @page {{ size: A4 {'landscape' if landscape else 'portrait'}; margin: 0; }}
 body {{ font-family: Arial, sans-serif; color:#111; margin:0; padding:12px; font-size:13px; }}
@@ -136,7 +137,7 @@ input, textarea {{ width:100%; box-sizing:border-box; border:0; font:inherit; ba
   .sheet {{ max-width:none; margin:0; padding:{'0 8mm' if landscape else '10mm 12mm'}; break-after:page; -webkit-box-decoration-break:clone; box-decoration-break:clone; }}
   .sheet:last-child {{ break-after:auto; }} .scroll {{ overflow:visible; }} .top {{ padding-top:8mm; }}
 }}
-</style></head><body><main><div class="bar">{toolbar}<button type="button" onclick="window.print()">Print / Save as PDF</button></div>{body}</main></body></html>""")
+</style></head><body><main><div class="bar">{toolbar}<button type="button" onclick="window.print()">Print / Save as PDF</button></div>{body}</main></body></html>"""))
 
 
 @router.get("/schemes/documents/{school_id}/{copy_id}/lessons", response_class=HTMLResponse)
@@ -162,7 +163,7 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
     for row in rows:
         if week != "all" and _key(row)[0] != week:
             continue
-        swahili = "Kufikia" in (row["learning_outcomes"] or "")
+        swahili = bool(re.search("kiswahili|lugha", copy["subject_name"] or "", re.I))
         steps = _bullets(row["learning_experiences"])
         steps = [s for s in steps if not s.endswith(":")]
         size = max(1, -(-len(steps) // 3))
@@ -221,7 +222,7 @@ document.getElementById('save').onclick=async()=>{
   catch(e){msg.textContent='Could not save. Your text is still here; check the connection or log in again in another tab.'}};
 addEventListener('beforeunload',e=>{if(changed.size)e.preventDefault()});})();
 </script>"""
-    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script)
+    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script, subject=copy["subject_name"])
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/lessons")
@@ -274,7 +275,7 @@ def record_of_work(school_id: int, copy_id: int, request: Request, saved: str = 
     toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
 <a href="/schemes/documents/{school_id}/{copy_id}/lessons">Lesson plans</a>
 <button type="submit" form="record">Save record</button>{'<b>Saved.</b>' if saved else ''}"""
-    return _page(school, "Record of work", toolbar, table, landscape=True)
+    return _page(school, "Record of work", toolbar, table, landscape=True, subject=copy["subject_name"])
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/record")
