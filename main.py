@@ -2292,67 +2292,9 @@ def reset_password_submit(email: str = Form(...), reset_code: str = Form(...), n
     </script>
     """)
 
-@app.get("/terms", response_class=HTMLResponse)
-def terms_and_conditions_page():
-    return """
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="icon" href="{ELIMU_HUB_ICON_DATA_URI}">
-        <title>Elimu Hub | Terms and Conditions</title>
-        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    </head>
-    <body class="bg-slate-100 min-h-screen py-10 px-6">
-        <div class="max-w-3xl mx-auto bg-white rounded-2xl border shadow-xs p-8 space-y-5 text-sm text-slate-700 leading-relaxed">
-            <h1 class="text-2xl font-black text-slate-900">Terms and Conditions</h1>
-            <p class="text-xs text-slate-400">Last updated: 2026</p>
+from policy_pages import router as policy_router
+app.include_router(policy_router)
 
-            <p class="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3">
-                <b>Note to the school operator:</b> this is a starting template, not a substitute for legal advice.
-                Please have it reviewed by a lawyer familiar with Kenyan data protection law (the Data Protection Act, 2019)
-                before relying on it, especially given that this system stores learners' personal and academic records.
-            </p>
-
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">1. Acceptance of Terms</h2>
-                <p>By registering a school on this platform, you confirm that you are authorized to act on behalf of your institution and agree to be bound by these Terms and Conditions.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">2. Account Registration and Approval</h2>
-                <p>New school accounts are reviewed before activation. Access to the dashboard, student records, and reporting tools is granted only once your school's registration has been approved by the platform administrator.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">3. Data You Provide</h2>
-                <p>Your school is responsible for the accuracy of student, staff, and academic data entered into the system. You confirm that you have the necessary consent from parents/guardians and staff to store and process this data for the purpose of academic reporting.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">4. Use of Student Images and Data</h2>
-                <p>Where your school uploads a logo, photos, or other identifying content, you confirm that you hold appropriate rights and consent to use that content within the system.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">5. Account Security</h2>
-                <p>You are responsible for keeping your administrator and staff login credentials confidential. Notify the platform administrator immediately if you suspect unauthorized access to your account.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">6. Service Availability</h2>
-                <p>The platform is provided on an "as available" basis. While reasonable efforts are made to keep the service running and data backed up, no guarantee of uninterrupted availability is made.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">7. Suspension and Termination</h2>
-                <p>The platform administrator may suspend or deactivate a school's account for violations of these terms, non-payment, misuse of the platform, or at their discretion with reasonable notice where practical.</p>
-            </div>
-            <div>
-                <h2 class="font-bold text-slate-900 mb-1">8. Changes to These Terms</h2>
-                <p>These terms may be updated from time to time. Continued use of the platform after changes are posted constitutes acceptance of the revised terms.</p>
-            </div>
-
-            <div class="pt-4 border-t">
-                <a href="/register" class="text-emerald-700 font-bold hover:underline text-xs">← Back to registration</a>
-            </div>
-        </div>
-    </body>
-    </html>
-    """
 
 @app.get("/register", response_class=HTMLResponse)
 def public_registration_portal():
@@ -2448,7 +2390,7 @@ def public_registration_portal():
                         <input type="checkbox" name="accept_terms" value="1" class="mt-0.5 w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500 cursor-pointer" required>
                         <span class="text-xs font-bold text-white">
                             I have read and agree to the
-                            <a href="/terms" target="_blank" class="text-emerald-400 font-black hover:underline">Terms and Conditions</a>
+                            <a href="/terms" target="_blank" class="text-emerald-400 font-black hover:underline">Terms and Conditions</a> and <a href="/privacy" target="_blank" class="text-emerald-400 font-black hover:underline">Privacy Policy</a>
                             on behalf of this institution.
                         </span>
                     </label>
