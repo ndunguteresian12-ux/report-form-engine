@@ -307,3 +307,36 @@ async def save_record(school_id: int, copy_id: int, request: Request):
                 i += 1
         conn.commit()
     return RedirectResponse(f"/schemes/documents/{school_id}/{copy_id}/record?saved=1", status_code=303)
+
+
+@router.get("/schemes/records/{school_id}", response_class=HTMLResponse)
+def teacher_records(school_id: int, request: Request):
+    """One place for a teacher's lesson plans and records of work."""
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    viewer = get_current_session_user(request)
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # Own schemes first, then shared school copies not assigned to anyone.
+            cur.execute("""
+                SELECT id, subject_name, grade_name, stream, term, year FROM scheme_copies
+                WHERE school_id = %s AND (teacher_user_id = %s
+                      OR (teacher_user_id IS NULL AND source <> 'builder'))
+                ORDER BY (teacher_user_id IS NULL), year DESC, term DESC, grade_name, subject_name;
+            """, (school_id, viewer["id"]))
+            copies = cur.fetchall()
+    button = "flex:1;text-align:center;padding:10px;border-radius:10px;color:#fff;font-weight:bold;text-decoration:none;background:"
+    cards = "".join(
+        f'<div style="background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:14px;margin-bottom:10px">'
+        f'<b>{esc(c["subject_name"])}</b><p>{esc(c["grade_name"])} {esc("" if c["stream"] == "ALL" else c["stream"])} · '
+        f'{esc(c["term"])} {esc(c["year"])}</p><div style="display:flex;gap:8px;margin-top:8px">'
+        f'<a style="{button}#047857" href="/schemes/documents/{school_id}/{c["id"]}/lessons">📘 Lesson plans</a>'
+        f'<a style="{button}#334155" href="/schemes/documents/{school_id}/{c["id"]}/record">🗒 Record of work</a></div></div>'
+        for c in copies) or "<p>No schemes of work yet. Build one first, then come back here.</p>"
+    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Elimu Hub | Teacher Records</title></head>
+<body style="font-family:Arial,sans-serif;background:#f1f5f9;margin:0;padding:16px;font-size:14px">
+<div style="max-width:560px;margin:0 auto">
+<p><a href="/staff/dashboard/{school_id}">← Dashboard</a> &nbsp; <a href="/schemes/my-schemes/{school_id}">My Schemes of Work</a></p>
+<h1 style="font-size:20px">Teacher Records</h1>{cards}</div></body></html>""")
