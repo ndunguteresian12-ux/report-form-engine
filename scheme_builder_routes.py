@@ -642,7 +642,9 @@ BUILDER_PAGE = """
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Term</label><select id="term" name="term" class="w-full border p-2.5 rounded-xl text-sm bg-white"></select></div>
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Year</label><input id="year" name="year" type="number" value="__YEAR__" class="w-full border p-2.5 rounded-xl text-sm"></div>
                 __TEACHER_FIELD__
-                <div class="col-span-2 sm:col-span-3"><label class="text-xs font-bold text-slate-600 block mb-1">Textbook (listed first under learning resources)</label><input id="textbook" name="textbook" list="textbookList" maxlength="200" autocomplete="off" placeholder="Choose a suggestion or type the title your school uses" class="w-full border p-2.5 rounded-xl text-sm"><datalist id="textbookList"></datalist></div>
+                <div class="col-span-2 sm:col-span-3"><label for="textbook" class="text-xs font-bold text-slate-600 block mb-1">Textbooks (up to 6, listed first under learning resources)</label>
+                    <div class="flex gap-2"><input id="textbook" name="textbook" list="textbookList" maxlength="200" autocomplete="off" placeholder="Choose a suggestion or type a title" class="flex-1 min-w-0 border p-2.5 rounded-xl text-sm"><button type="button" id="addBook" class="bg-emerald-700 text-white font-bold px-4 rounded-xl text-sm">Add book</button></div>
+                    <datalist id="textbookList"></datalist><ul id="chosenBooks" class="mt-2 space-y-1"></ul></div>
             </div>
             <div id="existingBanner" class="hidden mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900"></div>
             <h3 class="text-sm font-black text-slate-700 mt-5 mb-3">Term calendar</h3>
@@ -716,17 +718,31 @@ function onGrade(wantedSubject, wantedStream) {
     loadOutline();
 }
 let textbookRequest = 0;
+// Each chosen book is sent as its own hidden "textbook" field.
+function addBook(title) {
+    title = (title || '').trim();
+    const list = $('chosenBooks');
+    if (!title || list.children.length >= 6 || [...list.querySelectorAll('input')].some(i => i.value === title)) return;
+    const li = document.createElement('li'), name = document.createElement('span'), x = document.createElement('button'), h = document.createElement('input');
+    li.className = 'flex justify-between items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-sm';
+    name.textContent = title; h.type = 'hidden'; h.name = 'textbook'; h.value = title;
+    x.type = 'button'; x.textContent = 'Remove'; x.className = 'text-rose-600 font-bold text-xs'; x.onclick = () => li.remove();
+    li.append(name, h, x); list.append(li);
+}
+function takeTypedBook() { addBook($('textbook').value); $('textbook').value = ''; }
+$('addBook').onclick = takeTypedBook;
+$('textbook').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); takeTypedBook(); } };
 async function loadTextbooks() {
     const mine = ++textbookRequest, grade = $('grade').value, subject = $('subject').value;
-    $('textbook').value = ''; $('textbookList').innerHTML = '';
+    $('textbook').value = ''; $('textbookList').innerHTML = ''; $('chosenBooks').innerHTML = '';
     if (!grade || !subject) return;
     try {
         const q = new URLSearchParams({ grade, subject });
         const d = await (await fetch(`/api/v1/schemes/library/${SID}/textbooks?` + q, { credentials: 'same-origin' })).json();
         if (mine !== textbookRequest) return;
         d.options.forEach(t => { const o = document.createElement('option'); o.value = t; $('textbookList').appendChild(o); });
-        if (!$('textbook').value) $('textbook').value = d.saved;
-    } catch (e) { /* the title can still be typed */ }
+        d.saved.forEach(addBook);
+    } catch (e) { /* titles can still be typed */ }
 }
 async function loadOutline() {
     loadTextbooks();
@@ -1065,7 +1081,7 @@ def scheme_textbooks(school_id: int, request: Request, grade: str, subject: str)
             cur.execute("SELECT title FROM school_textbooks WHERE school_id = %s AND grade_key = %s AND subject_key = %s;",
                         (school_id, *_textbook_keys(grade, subject)))
             row = cur.fetchone()
-    return JSONResponse({"options": options, "saved": row["title"] if row else ""})
+    return JSONResponse({"options": options, "saved": row["title"].split("\n") if row else []})
 
 
 @router.post("/api/v1/schemes/builder/{school_id}/generate")
@@ -1092,7 +1108,8 @@ async def scheme_builder_generate(school_id: int, request: Request):
     midterm_week = _int_in_range(form.get("midterm_week"), 0, 0, 20)
     midterm_days = _int_in_range(form.get("midterm_days"), 5, 1, 5)
     fit = form.get("fit") == "1"
-    textbook = " ".join((form.get("textbook") or "").split())[:200]
+    typed = (" ".join(str(t).split())[:200] for t in form.getlist("textbook"))
+    books = list(dict.fromkeys(t for t in typed if t))[:6]
 
     if level not in CURRICULUM_LEVELS or not grade or not subject:
         raise HTTPException(status_code=400, detail="Please choose a level, grade and subject.")
@@ -1181,14 +1198,14 @@ async def scheme_builder_generate(school_id: int, request: Request):
             """, (school_id, first["subject_name"], first["grade_name"], level, stream, term, year, teacher_id, viewer["id"], weeks, lpw))
             copy_id = cur.fetchone()["id"]
 
-            if textbook:
+            if books:
                 for r in rows:
                     if r["lesson_number"]:  # breaks and exam weeks have no resources
-                        r["learning_resources"] = f"- {textbook}\n{r['learning_resources']}".strip()
+                        r["learning_resources"] = "\n".join([f"- {t}" for t in books] + [r["learning_resources"]]).strip()
                 cur.execute("""
                     INSERT INTO school_textbooks (school_id, grade_key, subject_key, title) VALUES (%s, %s, %s, %s)
                     ON CONFLICT (school_id, grade_key, subject_key) DO UPDATE SET title = EXCLUDED.title;
-                """, (school_id, *_textbook_keys(grade, subject), textbook))
+                """, (school_id, *_textbook_keys(grade, subject), "\n".join(books)))
             fields = ("week_number", "lesson_number", "strand", "sub_strand", "learning_outcomes", "learning_experiences",
                       "key_inquiry_questions", "learning_resources", "assessment_methods", "reflection")
             execute_values(cur, f"INSERT INTO scheme_copy_rows (copy_id, sort_order, {', '.join(fields)}) VALUES %s",
