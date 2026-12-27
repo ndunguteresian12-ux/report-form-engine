@@ -1626,7 +1626,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             <div class="bg-white p-6 rounded-2xl border shadow-xs">
                 <div class="flex items-center justify-between flex-wrap gap-2">
                     <h2 class="text-lg font-black text-slate-800">{esc(copy['subject_name'])} — {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''} ({esc(copy['term'])} {copy['year']})</h2>
-                    {print_button}
+                    {print_button} <a href="/schemes/documents/{school_id}/{copy_id}/lessons" class="bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold">📘 Lesson plans</a><a href="/schemes/documents/{school_id}/{copy_id}/record" class="bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold">🗒 Record of work</a>
                 </div>
                 <p class="text-xs text-slate-400 mt-1">Edit any field freely — this is your own copy, changes here never affect the master template or other schools.</p>
                 {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl mt-3'>✅ Saved.</div>" if saved else ""}
@@ -1758,7 +1758,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     teacher_display_name = staff["full_name"] or "___________________"
     tsc_display = staff["tsc_number"] or "___________________"
     school_name = school["name"] if school else ""
-    class_name = f"{copy['grade_name']} {copy['stream'] if copy['stream'] not in (None, '', 'ALL', 'SINGLE STREAM') else ''}".strip()
+    address = ", ".join(p for p in ((school or {}).get("physical_address"), (school or {}).get("sub_county")) if p)
 
     logo_src = school.get('logo_url') if school else None
     logo_html = ""
@@ -1804,25 +1804,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             @page {{ size: A4 landscape; margin: 0; }}
             .gap td {{ height: 8mm; border: none; padding: 0; }}
             body {{ font-family: Arial, sans-serif; color: #1e293b; padding: 16px; font-size: 14px; }}
-            @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .letterhead {{ padding-top: 8mm; }} }}
-            /* cover page: a sheet of its own, A4 landscape */
-            * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-            .cover {{ box-sizing: border-box; height: 190mm; margin-bottom: 24px; border: 2.5mm solid #12233f; padding: 2mm; text-align: center; }}
-            .cover .frame {{ box-sizing: border-box; height: 100%; border: .4mm solid #0b6b4f; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6mm; }}
-            .cover img {{ width: 28mm !important; height: 28mm !important; margin-bottom: 4mm; }}
-            .cover h1, .cover h2 {{ font-family: Cambria, Georgia, serif; color: #12233f; margin: 0; overflow-wrap: anywhere; }}
-            .cover h1 {{ font-size: 30px; text-transform: uppercase; letter-spacing: 1px; }}
-            .cover .rule {{ width: 45mm; height: 1.2mm; background: #0b6b4f; margin: 5mm 0; }}
-            .cover .kind {{ margin: 0 0 3mm; font-size: 14px; letter-spacing: 5px; text-transform: uppercase; color: #0b6b4f; font-weight: bold; }}
-            .cover h2 {{ font-size: 44px; }}
-            .cover .class {{ margin: 3mm 0 0; font-size: 22px; font-weight: bold; }}
-            .cover .when {{ margin: 2mm 0 0; font-size: 17px; color: #475569; }}
-            .cover dl {{ display: flex; margin: 10mm 0 0; border-top: .3mm solid #cbd5e1; border-bottom: .3mm solid #cbd5e1; }}
-            .cover dl div {{ padding: 4mm 12mm; min-width: 55mm; }}
-            .cover dl div + div {{ border-left: .3mm solid #cbd5e1; }}
-            .cover dt {{ font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #64748b; }}
-            .cover dd {{ margin: 1.5mm 0 0; font-size: 17px; font-weight: bold; }}
-            @media print {{ .cover {{ height: 209mm; margin: 0; border-width: 0; padding: 9mm; break-after: page; }} .cover .frame {{ border: 2.5mm double #12233f; }} .doc {{ padding: 0; }} .letterhead, table, .doc > p {{ margin-left: 8mm !important; margin-right: 8mm !important; width: auto; }} .letterhead table {{ margin-left: 0 !important; }} .doc > table {{ width: calc(100% - 16mm); }} }}
+            @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .doc {{ padding: 0 8mm; }} .letterhead {{ padding-top: 8mm; }} }}
             table {{ width: 100%; border-collapse: collapse; margin-top: 10px; table-layout: fixed; }}
             th {{ background: #f1f5f9; border: 1px solid #cbd5e1; padding: 8px; font-size: 13px; text-transform: uppercase; }}
             td {{ font-size: 13px; line-height: 1.4; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }}
@@ -1833,26 +1815,12 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         <div class="no-print" style="text-align:right; margin-bottom:12px;">
             <button onclick="window.print()" style="background:#4f46e5;color:white;border:none;padding:10px 18px;border-radius:8px;font-weight:bold;cursor:pointer;">🖨 Print / Save as PDF</button>
         </div>
-        <section class="cover">
-            <div class="frame">
-                {logo_html}
-                <h1>{esc(school_name)}</h1>
-                <div class="rule"></div>
-                <p class="kind">Scheme of Work</p>
-                <h2>{esc(copy['subject_name'])}</h2>
-                <p class="class">{esc(class_name)}</p>
-                <p class="when">{esc(copy['term'])} &nbsp;&middot;&nbsp; {copy['year']}</p>
-                <dl>
-                    <div><dt>Teacher</dt><dd>{esc(teacher_display_name)}</dd></div>
-                    <div><dt>TSC Number</dt><dd>{esc(tsc_display)}</dd></div>
-                </dl>
-            </div>
-        </section>
         <div class="letterhead">
         <div style="display:flex;align-items:center;gap:14px;border-bottom:3px double #4f46e5;padding-bottom:10px;">
             {logo_html}
             <div>
                 <h1 style="margin:0;font-size:21px;">{esc(school_name)}</h1>
+                <p style="margin:2px 0 0;font-size:13px;">{esc(address)}</p>
                 <p style="margin:2px 0 0;font-size:15px;font-weight:bold;">SCHEME OF WORK</p>
             </div>
         </div>
@@ -1860,7 +1828,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Teacher:</b> {esc(teacher_display_name)}</td>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>TSC No.:</b> {esc(tsc_display)}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Learning Area:</b> {esc(copy['subject_name'])}</td>
+                <td style="border:none;padding:3px 0;font-size:14px;"><b>Subject:</b> {esc(copy['subject_name'])}</td>
             </tr>
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Grade:</b> {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''}</td>
@@ -1887,3 +1855,8 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     </body>
     </html>
     """
+
+
+# Lesson plans and records of work (imported last: that module uses helpers defined above).
+from teacher_documents_routes import router as _documents_router
+router.include_router(_documents_router)

@@ -1,0 +1,223 @@
+"""Lesson plans (CBE layout) and records of work, both generated from a scheme
+of work. Mounted through schemes_routes, so main.py needs no change."""
+import json
+import os
+import re
+from html import escape
+
+from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse
+from psycopg2.extras import RealDictCursor
+
+from shared import get_db_connection, require_school_session, get_current_session_user
+from schemes_routes import assert_can_edit_scheme_copy, _staff_record
+
+router = APIRouter()
+_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kicd_competencies.json")
+with open(_path, encoding="utf-8") as f:
+    _COMPETENCIES = json.load(f)
+
+
+def esc(value):
+    return escape(str(value or ""))
+
+
+def _norm(text):
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def _ensure_table(cur):
+    # Keyed by week and lesson, not row id, so editing a scheme keeps the record.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS records_of_work (
+            copy_id INTEGER NOT NULL REFERENCES scheme_copies(id) ON DELETE CASCADE,
+            week TEXT NOT NULL, lesson TEXT NOT NULL, date_taught DATE,
+            work_done TEXT, reflection TEXT, PRIMARY KEY (copy_id, week, lesson));
+    """)
+
+
+def _load(request, school_id, copy_id):
+    assert_can_edit_scheme_copy(request, school_id, copy_id)
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            _ensure_table(cur)
+            cur.execute("SELECT * FROM scheme_copies WHERE id = %s AND school_id = %s;", (copy_id, school_id))
+            copy = cur.fetchone()
+            if not copy:
+                raise HTTPException(status_code=404, detail="Scheme not found.")
+            cur.execute("SELECT name FROM schools WHERE id = %s;", (school_id,))
+            school = (cur.fetchone() or {}).get("name") or ""
+            staff = _staff_record(cur, school_id, copy, get_current_session_user(request))
+            cur.execute("SELECT * FROM scheme_copy_rows WHERE copy_id = %s ORDER BY sort_order;", (copy_id,))
+            rows = [r for r in cur.fetchall() if (r["lesson_number"] or "").strip()]  # skips breaks and exams
+            cur.execute("SELECT * FROM records_of_work WHERE copy_id = %s;", (copy_id,))
+            records = {(r["week"], r["lesson"]): r for r in cur.fetchall()}
+        conn.commit()
+    return copy, school, staff, rows, records
+
+
+def _key(row):
+    return (row["week_number"] or "").strip(), (row["lesson_number"] or "").strip()
+
+
+def _bullets(text):
+    return [line.strip()[2:] for line in (text or "").splitlines() if line.strip().startswith("- ")] \
+        or [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def _competencies(copy, sub_strand):
+    wanted = _norm(sub_strand)
+    grade = re.search(r"\d+", copy["grade_name"] or "")
+    subject = _norm(copy["subject_name"])
+    for key, subs in _COMPETENCIES.items():
+        g, s = key.split("|")
+        if grade and g.split()[-1] == grade.group() and _norm(s) == subject:
+            matches = [n for n in subs if wanted.startswith(_norm(n))]
+            return subs[max(matches, key=len)] if matches else {}
+    return {}
+
+
+def _page(school, title, toolbar, body, landscape=False):
+    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(school)}</title><style>
+@page {{ size: A4 {'landscape' if landscape else 'portrait'}; margin: 0; }}
+body {{ font-family: Arial, sans-serif; color:#111; margin:0; padding:12px; font-size:13px; }}
+h1 {{ font-size:18px; margin:0; text-align:center; }} h2 {{ font-size:14px; margin:4px 0 10px; text-align:center; }}
+h3 {{ font-size:13px; margin:10px 0 3px; }} p {{ margin:2px 0; }} ul {{ margin:2px 0; padding-left:18px; }}
+table {{ width:100%; border-collapse:collapse; }} th,td {{ border:1px solid #555; padding:5px; text-align:left; vertical-align:top; }}
+.sheet {{ max-width:1100px; margin:0 auto 24px; }} .fill {{ border-bottom:1px dotted #555; min-height:20px; }}
+.bar {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; align-items:center; }}
+.bar a, .bar button, .bar select {{ padding:8px 12px; }} .scroll {{ overflow-x:auto; }}
+input, textarea {{ width:100%; box-sizing:border-box; border:0; font:inherit; background:#f1f5f9; }}
+.gap td {{ border:0; height:8mm; padding:0; }} input[type=hidden] {{ display:none; }}
+@media print {{
+  body {{ padding:0; }} body > *:not(main), .bar {{ display:none !important; }} input, textarea {{ background:none; }} input[type=date][value=""] {{ visibility:hidden; }}
+  .sheet {{ max-width:none; margin:0; padding:{'0 8mm' if landscape else '10mm 12mm'}; break-after:page; -webkit-box-decoration-break:clone; box-decoration-break:clone; }}
+  .sheet:last-child {{ break-after:auto; }} .scroll {{ overflow:visible; }} .top {{ padding-top:8mm; }}
+}}
+</style></head><body><main><div class="bar">{toolbar}<button type="button" onclick="window.print()">Print / Save as PDF</button></div>{body}</main></body></html>""")
+
+
+@router.get("/schemes/documents/{school_id}/{copy_id}/lessons", response_class=HTMLResponse)
+def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = None):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    copy, school, staff, rows, records = _load(request, school_id, copy_id)
+    if (copy.get("stream") or "").upper() == "ALL":
+        copy["stream"] = ""
+    weeks = list(dict.fromkeys(_key(r)[0] for r in rows))
+    week = week if week in weeks or week == "all" else (weeks[0] if weeks else "")
+    grade = re.search(r"\d+", copy["grade_name"] or "")
+    number = int(grade.group()) if grade else 7
+    minutes = 30 if number <= 3 else 35 if number <= 6 else 40
+
+    plans = []
+    for row in rows:
+        if week != "all" and _key(row)[0] != week:
+            continue
+        swahili = "Kufikia" in (row["learning_outcomes"] or "")
+        steps = _bullets(row["learning_experiences"])
+        steps = [s for s in steps if not s.endswith(":")]
+        size = max(1, -(-len(steps) // 3))
+        steps_html = "".join(f"<p><b>{'Hatua' if swahili else 'Step'} {i + 1}:</b> {esc('; '.join(steps[i * size:(i + 1) * size]))}</p>"
+                             for i in range(-(-len(steps) // size)))
+        kiq = " ".join(_bullets(row["key_inquiry_questions"]))
+        extra = _competencies(copy, row["sub_strand"])
+        listing = lambda items: "<ul>" + "".join(f"<li>{esc(i)}</li>" for i in items) + "</ul>" if items else '<p class="fill" contenteditable></p>'
+        record = records.get(_key(row)) or {}
+        date = record.get("date_taught")
+        intro = (f"Pitia somo lililotangulia, kisha waulize wanafunzi: {kiq}" if swahili
+                 else f"Review the previous lesson, then ask learners: {kiq}")
+        end = ("Fanya muhtasari wa mambo muhimu na uthibitishe kama matokeo yametimizwa." if swahili
+               else "Summarise the key points and check that the outcomes have been achieved.")
+        extended = (f"Wanafunzi waendelee kujifunza kuhusu {row['strand']} nyumbani." if swahili
+                    else "Learners practise what they have learnt at home and report in the next lesson.")
+        plans.append(f"""<section class="sheet"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
+<p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])}</p>
+<table><tr><th>Learning area</th><th>Grade</th><th>Date</th><th>Time</th><th>Roll</th></tr>
+<tr><td>{esc(copy['subject_name'])}</td><td>{esc(copy['grade_name'])} {esc(copy.get('stream'))}</td>
+<td contenteditable>{date.strftime('%d/%m/%Y') if date else ''}</td><td contenteditable>{minutes} minutes</td><td contenteditable></td></tr></table>
+<p><b>Term:</b> {esc(copy['term'])} &nbsp; <b>Year:</b> {esc(copy['year'])} &nbsp; <b>Week:</b> {esc(_key(row)[0])} &nbsp; <b>Lesson:</b> {esc(_key(row)[1])}</p>
+<h3>Strand</h3><p>{esc(row['strand'])}</p><h3>Sub-strand</h3><p>{esc(row['sub_strand'])}</p>
+<h3>Specific learning outcomes</h3><p style="white-space:pre-line">{esc(row['learning_outcomes'])}</p>
+<h3>Key inquiry question(s)</h3><p>{esc(kiq)}</p>
+<h3>Core competencies</h3>{listing(extra.get('c'))}<h3>Values</h3>{listing(extra.get('v'))}
+<h3>Pertinent and contemporary issues</h3>{listing(extra.get('p'))}
+<h3>Learning resources</h3>{listing(_bullets(row['learning_resources']))}
+<h3>Organisation of learning</h3>
+<p><b>Introduction (5 minutes)</b></p><p contenteditable>{esc(intro)}</p>
+<p><b>Lesson development ({minutes - 10} minutes)</b></p><div contenteditable>{steps_html}</div>
+<p><b>Conclusion (5 minutes)</b></p><p contenteditable>{esc(end)}</p>
+<h3>Extended activity</h3><p contenteditable>{esc(extended)}</p>
+<h3>Assessment</h3>{listing(_bullets(row['assessment_methods']))}
+<h3>Reflection on the lesson</h3><p class="fill" contenteditable>{esc(record.get('reflection'))}</p><p class="fill" contenteditable></p></section>""")
+
+    options = "".join(f'<option value="{esc(w)}"{" selected" if w == week else ""}>Week {esc(w)}</option>' for w in weeks)
+    toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
+<a href="/schemes/documents/{school_id}/{copy_id}/record">Record of work</a>
+<form method="get"><select name="week" onchange="this.form.submit()">{options}<option value="all"{" selected" if week == "all" else ""}>All weeks</option></select></form>
+<span>Text typed on a plan prints but is not saved.</span>"""
+    return _page(school, "Lesson plans", toolbar, "".join(plans) or "<p>This scheme has no lessons yet.</p>")
+
+
+@router.get("/schemes/documents/{school_id}/{copy_id}/record", response_class=HTMLResponse)
+def record_of_work(school_id: int, copy_id: int, request: Request, saved: str = None):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    copy, school, staff, rows, records = _load(request, school_id, copy_id)
+    if (copy.get("stream") or "").upper() == "ALL":
+        copy["stream"] = ""
+    body = []
+    for i, row in enumerate(rows):
+        record = records.get(_key(row)) or {}
+        week, lesson = _key(row)
+        work = record.get("work_done") or row["sub_strand"]
+        body.append(f"""<tr><td>{esc(week)}<input type="hidden" name="week_{i}" value="{esc(week)}"></td>
+<td>{esc(lesson)}<input type="hidden" name="lesson_{i}" value="{esc(lesson)}"></td>
+<td><input type="date" name="date_{i}" value="{esc(record.get('date_taught'))}"></td>
+<td>{esc(row['strand'])}</td><td>{esc(row['sub_strand'])}</td>
+<td><textarea name="work_{i}" rows="3">{esc(work)}</textarea></td>
+<td><textarea name="reflection_{i}" rows="3">{esc(record.get('reflection'))}</textarea></td><td></td></tr>""")
+    table = f"""<form id="record" method="post" class="sheet"><div class="top"><h1>{esc(school)}</h1><h2>RECORD OF WORK COVERED</h2>
+<p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])} &nbsp; <b>Learning area:</b> {esc(copy['subject_name'])} &nbsp;
+<b>Grade:</b> {esc(copy['grade_name'])} {esc(copy.get('stream'))} &nbsp; <b>Term:</b> {esc(copy['term'])} &nbsp; <b>Year:</b> {esc(copy['year'])}</p></div>
+<div class="scroll"><table style="min-width:850px"><thead><tr class="gap"><td colspan="8"></td></tr>
+<tr><th>Week</th><th>Lesson</th><th>Date</th><th>Strand</th><th>Sub-strand</th><th style="width:24%">Work covered</th><th style="width:20%">Reflection</th><th style="width:8%">Signature</th></tr></thead>
+<tbody>{''.join(body)}</tbody><tfoot><tr class="gap"><td colspan="8"></td></tr></tfoot></table></div></form>"""
+    toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
+<a href="/schemes/documents/{school_id}/{copy_id}/lessons">Lesson plans</a>
+<button type="submit" form="record">Save record</button>{'<b>Saved.</b>' if saved else ''}"""
+    return _page(school, "Record of work", toolbar, table, landscape=True)
+
+
+@router.post("/schemes/documents/{school_id}/{copy_id}/record")
+async def save_record(school_id: int, copy_id: int, request: Request):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    copy, _, _, rows, _ = _load(request, school_id, copy_id)
+    form = await request.form()
+    planned = {_key(r): r["sub_strand"] for r in rows}
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            i = 0
+            while f"week_{i}" in form:
+                key = (form[f"week_{i}"], form.get(f"lesson_{i}", ""))
+                date = form.get(f"date_{i}") or None
+                if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                    date = None
+                work = (form.get(f"work_{i}") or "").strip()
+                note = (form.get(f"reflection_{i}") or "").strip()
+                if key in planned:
+                    if work == (planned[key] or "").strip():
+                        work = ""  # still the planned text: keep following the scheme
+                    cur.execute("""
+                        INSERT INTO records_of_work (copy_id, week, lesson, date_taught, work_done, reflection)
+                        VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (copy_id, week, lesson)
+                        DO UPDATE SET date_taught = EXCLUDED.date_taught, work_done = EXCLUDED.work_done, reflection = EXCLUDED.reflection;
+                    """, (copy_id, *key, date, work, note))
+                i += 1
+        conn.commit()
+    return RedirectResponse(f"/schemes/documents/{school_id}/{copy_id}/record?saved=1", status_code=303)
