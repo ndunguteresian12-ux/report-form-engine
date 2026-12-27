@@ -643,8 +643,9 @@ BUILDER_PAGE = """
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Year</label><input id="year" name="year" type="number" value="__YEAR__" class="w-full border p-2.5 rounded-xl text-sm"></div>
                 __TEACHER_FIELD__
                 <div class="col-span-2 sm:col-span-3"><label for="textbook" class="text-xs font-bold text-slate-600 block mb-1">Textbooks (up to 6, listed first under learning resources)</label>
-                    <div class="flex gap-2"><input id="textbook" name="textbook" list="textbookList" maxlength="200" autocomplete="off" placeholder="Choose a suggestion or type a title" class="flex-1 min-w-0 border p-2.5 rounded-xl text-sm"><button type="button" id="addBook" class="bg-emerald-700 text-white font-bold px-4 rounded-xl text-sm">Add book</button></div>
-                    <datalist id="textbookList"></datalist><ul id="chosenBooks" class="mt-2 space-y-1"></ul></div>
+                    <select id="textbookList" class="w-full border p-2.5 rounded-xl text-sm bg-white"><option value="">Choose a class and subject first</option></select>
+                    <div class="flex gap-2 mt-2"><input id="textbook" name="textbook" maxlength="200" autocomplete="off" placeholder="Not listed? Type the title" class="flex-1 min-w-0 border p-2.5 rounded-xl text-sm"><button type="button" id="addBook" class="bg-emerald-700 text-white font-bold px-4 rounded-xl text-sm">Add book</button></div>
+                    <ul id="chosenBooks" class="mt-2 space-y-1"></ul></div>
             </div>
             <div id="existingBanner" class="hidden mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900"></div>
             <h3 class="text-sm font-black text-slate-700 mt-5 mb-3">Term calendar</h3>
@@ -731,16 +732,18 @@ function addBook(title) {
 }
 function takeTypedBook() { addBook($('textbook').value); $('textbook').value = ''; }
 $('addBook').onclick = takeTypedBook;
+$('textbookList').onchange = () => { addBook($('textbookList').value); $('textbookList').value = ''; };
 $('textbook').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); takeTypedBook(); } };
 async function loadTextbooks() {
     const mine = ++textbookRequest, grade = $('grade').value, subject = $('subject').value;
-    $('textbook').value = ''; $('textbookList').innerHTML = ''; $('chosenBooks').innerHTML = '';
+    $('textbook').value = ''; $('textbookList').length = 0; $('textbookList').add(new Option('Choose a class and subject first', '')); $('chosenBooks').innerHTML = '';
     if (!grade || !subject) return;
     try {
         const q = new URLSearchParams({ grade, subject });
         const d = await (await fetch(`/api/v1/schemes/library/${SID}/textbooks?` + q, { credentials: 'same-origin' })).json();
         if (mine !== textbookRequest) return;
-        d.options.forEach(t => { const o = document.createElement('option'); o.value = t; $('textbookList').appendChild(o); });
+        $('textbookList').options[0].text = d.options.length ? 'Select a textbook…' : 'No listed books: type the title below';
+        d.options.forEach(t => $('textbookList').add(new Option(t, t)));
         d.saved.forEach(addBook);
     } catch (e) { /* titles can still be typed */ }
 }
@@ -1072,10 +1075,7 @@ def scheme_textbooks(school_id: int, request: Request, grade: str, subject: str)
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
-    number = re.search(r"grade\s*(\d+)", grade or "", re.I)   # not PP1 / PP2
-    options = []
-    if number and not re.search(r"islam|sign|ksl", subject, re.I):
-        options = textbooks.suggestions(int(number.group(1)), canonical_subject(subject))
+    options = textbooks.suggestions(grade, subject)
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT title FROM school_textbooks WHERE school_id = %s AND grade_key = %s AND subject_key = %s;",

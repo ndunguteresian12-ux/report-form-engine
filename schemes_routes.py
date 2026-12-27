@@ -1552,6 +1552,16 @@ def my_schemes_list(school_id: int, request: Request):
     """
 
 
+def _staff_record(cur, school_id, copy, viewer):
+    """Name and TSC number for a scheme, straight from the staff record: the
+    assigned teacher, or the staff member viewing a scheme assigned to nobody."""
+    user_id = copy["teacher_user_id"]
+    if not user_id and viewer and viewer["role"] == "staff":
+        user_id = viewer["id"]
+    cur.execute("SELECT full_name, tsc_number FROM users WHERE id = %s AND school_id = %s;", (user_id, school_id))
+    return cur.fetchone() or {"full_name": None, "tsc_number": None}
+
+
 @router.get("/schemes/edit/{school_id}/{copy_id}", response_class=HTMLResponse)
 def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: str = None):
     auth_error = require_school_session(request, school_id)
@@ -1568,6 +1578,8 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
 
             cur.execute("SELECT * FROM scheme_copy_rows WHERE copy_id = %s ORDER BY sort_order ASC;", (copy_id,))
             rows = cur.fetchall()
+            viewer = get_current_session_user(request)
+            staff = _staff_record(cur, school_id, copy, viewer)
 
     # One table row per lesson, with every column visible, like the printed scheme.
     widths = {"week_number": 64, "lesson_number": 64, "strand": 130, "sub_strand": 150,
@@ -1620,22 +1632,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
                 {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl mt-3'>✅ Saved.</div>" if saved else ""}
             </div>
 
-            <details class="bg-white rounded-2xl border shadow-xs">
-                <summary class="p-4 cursor-pointer text-sm font-bold text-slate-700 select-none">👤 Teacher Details (shown on the printed document)</summary>
-                <div class="p-4 pt-0 grid grid-cols-2 gap-3">
-                    <form action="/api/v1/schemes/details/{school_id}/{copy_id}" method="post" class="col-span-2 grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="text-xs font-bold text-slate-600 block mb-1">Teacher Name</label>
-                            <input type="text" name="teacher_name_override" value="{esc(copy['teacher_name_override'] or '')}" class="w-full border p-2 rounded-lg text-sm">
-                        </div>
-                        <div>
-                            <label class="text-xs font-bold text-slate-600 block mb-1">TSC Number</label>
-                            <input type="text" name="tsc_number_override" value="{esc(copy['tsc_number_override'] or '')}" class="w-full border p-2 rounded-lg text-sm">
-                        </div>
-                        <button type="submit" class="col-span-2 bg-slate-800 hover:bg-slate-900 text-white font-bold py-2 rounded-xl text-sm transition">Save Details</button>
-                    </form>
-                </div>
-            </details>
+            <p class="bg-white rounded-2xl border shadow-xs p-4 text-sm text-slate-700"><b>Teacher:</b> {esc(staff['full_name'] or 'Not assigned')} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'] or 'Not on staff record')}<br><span class="text-xs text-slate-400">Filled in from the staff records. An administrator can correct them there.</span></p>
 
             <style>
             .sheet{{overflow:auto;max-height:78vh;background:#fff;border:1px solid #cbd5e1;border-radius:8px}}
@@ -1680,25 +1677,6 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
     </body>
     </html>
     """
-
-
-@router.post("/api/v1/schemes/details/{school_id}/{copy_id}")
-async def scheme_copy_save_details(school_id: int, copy_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
-    if auth_error:
-        return auth_error
-    assert_can_edit_scheme_copy(request, school_id, copy_id)
-
-    form = await request.form()
-    with get_db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                UPDATE scheme_copies SET teacher_name_override = %s, tsc_number_override = %s
-                WHERE id = %s AND school_id = %s;
-            """, ((form.get("teacher_name_override") or "").strip() or None, (form.get("tsc_number_override") or "").strip() or None, copy_id, school_id))
-            conn.commit()
-
-    return RedirectResponse(url=f"/schemes/edit/{school_id}/{copy_id}?saved=1", status_code=303)
 
 
 @router.post("/api/v1/schemes/save/{school_id}/{copy_id}")
@@ -1757,14 +1735,11 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             cur.execute("SELECT * FROM schools WHERE id = %s;", (school_id,))
             school = cur.fetchone()
 
-            cur.execute("""
-                SELECT c.*, u.full_name AS teacher_name_from_account, u.tsc_number AS tsc_from_account
-                FROM scheme_copies c LEFT JOIN users u ON c.teacher_user_id = u.id
-                WHERE c.id = %s AND c.school_id = %s;
-            """, (copy_id, school_id))
+            cur.execute("SELECT * FROM scheme_copies WHERE id = %s AND school_id = %s;", (copy_id, school_id))
             copy = cur.fetchone()
             if not copy:
                 raise HTTPException(status_code=404, detail="Scheme not found.")
+            staff = _staff_record(cur, school_id, copy, viewer)
 
             cur.execute("SELECT * FROM scheme_copy_rows WHERE copy_id = %s ORDER BY sort_order ASC;", (copy_id,))
             rows = cur.fetchall()
@@ -1780,10 +1755,10 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         if not has_scheme_print_unlock(copy_id, viewer['id'], copy['year']):
             return RedirectResponse(url=f"/schemes/pay/{school_id}/{copy_id}", status_code=303)
 
-    teacher_display_name = copy['teacher_name_override'] or copy['teacher_name_from_account'] or "___________________"
-    # Name and TSC number come from the school's staff record; the per-scheme
-    # override fields only win if someone deliberately typed one in.
-    tsc_display = copy['tsc_number_override'] or copy.get('tsc_from_account') or "___________________"
+    teacher_display_name = staff["full_name"] or "___________________"
+    tsc_display = staff["tsc_number"] or "___________________"
+    school_name = school["name"] if school else ""
+    class_name = f"{copy['grade_name']} {copy['stream'] if copy['stream'] not in (None, '', 'ALL', 'SINGLE STREAM') else ''}".strip()
 
     logo_src = school.get('logo_url') if school else None
     logo_html = ""
@@ -1822,24 +1797,62 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     <html>
     <head>
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Elimu Hub | Scheme of Work — {esc(copy['subject_name'])}</title>
+        <title>{esc(school_name)}</title>
         <style>
-            @page {{ size: A4 landscape; margin: 8mm; }}
+            /* No page margin, so the browser cannot print its own date, title or web address.
+               The blank rows in the table head and foot give each page its margin instead. */
+            @page {{ size: A4 landscape; margin: 0; }}
+            .gap td {{ height: 8mm; border: none; padding: 0; }}
             body {{ font-family: Arial, sans-serif; color: #1e293b; padding: 16px; font-size: 14px; }}
-            @media print {{ .no-print {{ display: none !important; }} body {{ padding: 0; }} }}
+            @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .letterhead {{ padding-top: 8mm; }} }}
+            /* cover page: a sheet of its own, A4 landscape */
+            * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+            .cover {{ box-sizing: border-box; height: 190mm; margin-bottom: 24px; border: 2.5mm solid #12233f; padding: 2mm; text-align: center; }}
+            .cover .frame {{ box-sizing: border-box; height: 100%; border: .4mm solid #0b6b4f; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6mm; }}
+            .cover img {{ width: 28mm !important; height: 28mm !important; margin-bottom: 4mm; }}
+            .cover h1, .cover h2 {{ font-family: Cambria, Georgia, serif; color: #12233f; margin: 0; overflow-wrap: anywhere; }}
+            .cover h1 {{ font-size: 30px; text-transform: uppercase; letter-spacing: 1px; }}
+            .cover .rule {{ width: 45mm; height: 1.2mm; background: #0b6b4f; margin: 5mm 0; }}
+            .cover .kind {{ margin: 0 0 3mm; font-size: 14px; letter-spacing: 5px; text-transform: uppercase; color: #0b6b4f; font-weight: bold; }}
+            .cover h2 {{ font-size: 44px; }}
+            .cover .class {{ margin: 3mm 0 0; font-size: 22px; font-weight: bold; }}
+            .cover .when {{ margin: 2mm 0 0; font-size: 17px; color: #475569; }}
+            .cover dl {{ display: flex; margin: 10mm 0 0; border-top: .3mm solid #cbd5e1; border-bottom: .3mm solid #cbd5e1; }}
+            .cover dl div {{ padding: 4mm 12mm; min-width: 55mm; }}
+            .cover dl div + div {{ border-left: .3mm solid #cbd5e1; }}
+            .cover dt {{ font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #64748b; }}
+            .cover dd {{ margin: 1.5mm 0 0; font-size: 17px; font-weight: bold; }}
+            @media print {{ .cover {{ height: 209mm; margin: 0; border-width: 0; padding: 9mm; break-after: page; }} .cover .frame {{ border: 2.5mm double #12233f; }} .doc {{ padding: 0; }} .letterhead, table, .doc > p {{ margin-left: 8mm !important; margin-right: 8mm !important; width: auto; }} .letterhead table {{ margin-left: 0 !important; }} .doc > table {{ width: calc(100% - 16mm); }} }}
             table {{ width: 100%; border-collapse: collapse; margin-top: 10px; table-layout: fixed; }}
             th {{ background: #f1f5f9; border: 1px solid #cbd5e1; padding: 8px; font-size: 13px; text-transform: uppercase; }}
             td {{ font-size: 13px; line-height: 1.4; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }}
         </style>
     </head>
     <body>
+        <div class="doc">
         <div class="no-print" style="text-align:right; margin-bottom:12px;">
             <button onclick="window.print()" style="background:#4f46e5;color:white;border:none;padding:10px 18px;border-radius:8px;font-weight:bold;cursor:pointer;">🖨 Print / Save as PDF</button>
         </div>
+        <section class="cover">
+            <div class="frame">
+                {logo_html}
+                <h1>{esc(school_name)}</h1>
+                <div class="rule"></div>
+                <p class="kind">Scheme of Work</p>
+                <h2>{esc(copy['subject_name'])}</h2>
+                <p class="class">{esc(class_name)}</p>
+                <p class="when">{esc(copy['term'])} &nbsp;&middot;&nbsp; {copy['year']}</p>
+                <dl>
+                    <div><dt>Teacher</dt><dd>{esc(teacher_display_name)}</dd></div>
+                    <div><dt>TSC Number</dt><dd>{esc(tsc_display)}</dd></div>
+                </dl>
+            </div>
+        </section>
+        <div class="letterhead">
         <div style="display:flex;align-items:center;gap:14px;border-bottom:3px double #4f46e5;padding-bottom:10px;">
             {logo_html}
             <div>
-                <h1 style="margin:0;font-size:21px;">{esc(school['name']) if school else ''}</h1>
+                <h1 style="margin:0;font-size:21px;">{esc(school_name)}</h1>
                 <p style="margin:2px 0 0;font-size:15px;font-weight:bold;">SCHEME OF WORK</p>
             </div>
         </div>
@@ -1847,7 +1860,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Teacher:</b> {esc(teacher_display_name)}</td>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>TSC No.:</b> {esc(tsc_display)}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Subject:</b> {esc(copy['subject_name'])}</td>
+                <td style="border:none;padding:3px 0;font-size:14px;"><b>Learning Area:</b> {esc(copy['subject_name'])}</td>
             </tr>
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Grade:</b> {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''}</td>
@@ -1855,8 +1868,11 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Year:</b> {copy['year']}</td>
             </tr>
         </table>
+        </div>
         <table>
+            <colgroup><col style="width:3%"><col style="width:3%"><col style="width:9%"><col style="width:9%"><col style="width:15%"><col style="width:16%"><col style="width:10%"><col style="width:13%"><col style="width:12%"><col style="width:10%"></colgroup>
             <thead>
+                <tr class="gap"><td colspan="10"></td></tr>
                 <tr>
                     <th style="width:3%;">Wk</th><th style="width:3%;">Lsn</th><th style="width:9%;">Strand</th><th style="width:9%;">Sub-Strand</th><th style="width:15%;">Learning Outcomes</th>
                     <th style="width:16%;">Learning Experiences</th><th style="width:10%;">Key Inquiry Question(s)</th><th style="width:13%;">Learning Resources</th>
@@ -1864,8 +1880,10 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
                 </tr>
             </thead>
             <tbody>{rows_html or "<tr><td colspan='10' style='padding:20px;text-align:center;color:#94a3b8;'>No lessons added yet.</td></tr>"}</tbody>
+            <tfoot><tr class="gap"><td colspan="10"></td></tr></tfoot>
         </table>
-        <p style="margin-top:16px;font-size:12px;color:#94a3b8;text-align:center;">Generated by Elimu Hub — {esc(school['name']) if school else ''}</p>
+        <p style="margin:0 0 4px;font-size:12px;color:#64748b;text-align:center;">{esc(school_name)}</p>
+        </div>
     </body>
     </html>
     """
