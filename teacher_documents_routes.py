@@ -97,6 +97,27 @@ def _competencies(copy, sub_strand):
     return {}
 
 
+# Portrait A4, Times New Roman 12pt. Used by lesson plans only.
+_PLAN_CSS = """<style>
+.plan { font-family:"Times New Roman",Times,"Liberation Serif",serif; font-size:12pt; line-height:1.35; color:#1f2937;
+  box-sizing:border-box; width:210mm; max-width:100%; background:#fff; padding:12mm; border:1px solid #cbd5d1;
+  box-shadow:0 4px 18px rgba(0,0,0,.10); -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+.plan h1 { background:#064e3b; color:#fff; padding:9px; font-size:17pt; text-transform:uppercase; letter-spacing:1px;
+  border-radius:6px 6px 0 0; }
+.plan h2 { background:#ecfdf5; color:#064e3b; padding:5px; font-size:13pt; letter-spacing:4px; margin:0 0 10px;
+  border-bottom:3px double #b45309; }
+.plan h3 { font-size:12pt; color:#064e3b; text-transform:uppercase; background:#f0f7f4; border-left:4px solid #b45309;
+  padding:3px 8px; margin:11px 0 5px; break-after:avoid; }
+.plan table { margin:8px 0; } .plan th, .plan td { border:1px solid #9db8ad; padding:5px 7px; }
+.plan th { background:#064e3b; color:#fff; }
+.plan p, .plan li { orphans:2; widows:2; } .plan .fill { min-height:22px; }
+@media screen { .plan [contenteditable]:hover, .plan [contenteditable]:focus { background:#fffbeb; outline:1px dashed #b45309; }
+  body { background:#eef2f0; } }
+@media screen and (max-width:600px) { .plan { padding:10px; } .plan th, .plan td { padding:3px; font-size:10pt; } }
+@media print { .plan { width:auto; max-width:none; border:0; box-shadow:none; padding:10mm 12mm; } }
+</style>"""
+
+
 def _page(school, title, toolbar, body, landscape=False):
     return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(school)}</title><style>
@@ -165,7 +186,7 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
             return (f'<{tag} class="{css}" contenteditable data-w="{esc(_key(row)[0])}" data-l="{esc(_key(row)[1])}" '
                     f'data-f="{field}"{style} {attrs}>{inner}</{tag}>')
 
-        plans.append(f"""<section class="sheet"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
+        plans.append(f"""<section class="sheet plan"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
 <p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])}</p>
 <table><tr><th>Learning area</th><th>Grade</th><th>Date</th><th>Time</th><th>Roll</th></tr>
 <tr><td>{esc(copy['subject_name'])}</td><td>{esc(copy['grade_name'])} {esc(copy.get('stream'))}</td>
@@ -200,7 +221,7 @@ document.getElementById('save').onclick=async()=>{
   catch(e){msg.textContent='Could not save. Your text is still here; check the connection or log in again in another tab.'}};
 addEventListener('beforeunload',e=>{if(changed.size)e.preventDefault()});})();
 </script>"""
-    return _page(school, "Lesson plans", toolbar, ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script)
+    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script)
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/lessons")
