@@ -1406,6 +1406,11 @@ from theme import theme_head
 from subscription_gate import install_subscription_gate
 install_subscription_gate(app)
 install_security(app)
+
+from permissions import (router as permissions_router, bootstrap_permissions_schema,
+                         marks_locked, own_edit_right, lock_script)
+bootstrap_permissions_schema()
+app.include_router(permissions_router)
 from theme import install_dark_mode
 install_dark_mode(app)
 
@@ -5654,7 +5659,7 @@ def grading_system_page(school_id: int, request: Request, saved: str = None, err
 
 @app.post("/api/v1/admin/grading-system/save/{school_id}")
 async def save_grading_system(school_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -5709,7 +5714,7 @@ async def save_grading_system(school_id: int, request: Request):
 
 @app.get("/api/v1/admin/grading-system/reset/{school_id}")
 def reset_grading_system(school_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -7467,7 +7472,7 @@ def delete_staff_permanently(staff_id: int, school_id: int, request: Request):
 
 @app.get("/admin/scores/manage/{school_id}", response_class=HTMLResponse)
 def manage_individual_scores_view(school_id: int, student_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     with get_db_connection() as conn:
@@ -7656,7 +7661,7 @@ def educators_bulk_entry_grid(
             deadline_passed = bool(is_restricted_staff and deadline and kenya_now() > deadline)
             # The Edit / Delete buttons exist only while an admin has the
             # switch ON — and, for staff, only while entry is still open.
-            marks_tools_active = bool(marks_tools_on and not deadline_passed)
+            marks_tools_active = bool((marks_tools_on or own_edit_right(get_current_session_user(request))) and not deadline_passed)
             
             # Fetch relevant subjects matched by the educational segment level
             cur.execute("SELECT id, name FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (education_level,))
@@ -7819,6 +7824,7 @@ def educators_bulk_entry_grid(
                 <p class="text-sm font-bold text-slate-800">✏️🗑️ Edit &amp; Delete marks — <span class="{'text-emerald-700' if marks_tools_on else 'text-slate-400'}">{'ON' if marks_tools_on else 'OFF'}</span></p>
                 <p class="text-[11px] text-slate-400 mt-0.5">{'Edit and Delete buttons now appear beside every saved mark, for you and for staff of this school. Switch OFF when you are done.' if marks_tools_on else 'Switch ON to show Edit and Delete buttons beside saved marks, so wrongly entered marks can be corrected or removed. Applies to this whole school.'}</p>
             </div>
+            <a href="/admin/marks-permissions/{school_id}" class="text-xs font-bold text-indigo-700 underline">Choose teachers</a>
             <form method="post" action="/staff/bulk-entry/{school_id}/marks-tools">
                 {_toggle_fields}
                 <input type="hidden" name="enable" value="{'0' if marks_tools_on else '1'}">
@@ -7916,7 +7922,8 @@ def educators_bulk_entry_grid(
 
         {marks_tools_panel_html}
 
-        <form id="marksForm" data-period="{esc(active_term)} {active_year}" action="/api/v1/scores/bulk-save/{school_id}" method="post" class="bg-white rounded-2xl border shadow-xs overflow-hidden" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){{b.disabled=true; b.textContent='Saving...'; b.style.opacity='0.7';}}">
+        {lock_script(school_id, get_current_session_user(request))}
+<form id="marksForm" data-period="{esc(active_term)} {active_year}" action="/api/v1/scores/bulk-save/{school_id}" method="post" class="bg-white rounded-2xl border shadow-xs overflow-hidden" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){{b.disabled=true; b.textContent='Saving...'; b.style.opacity='0.7';}}">
             <input type="hidden" name="grade_name" value="{esc(grade_name)}">
             <input type="hidden" name="education_level" value="{esc(education_level)}">
             <input type="hidden" name="stream" value="{esc(stream)}">
@@ -8127,7 +8134,7 @@ def bulk_entry_delete_mark(
             cur.execute("""SELECT active_term, active_year, marks_entry_deadline, allow_staff_past_cycle_editing, allow_marks_edit_delete
                            FROM school_settings WHERE school_id = %s;""", (school_id,))
             st = cur.fetchone()
-            if not st or not st['allow_marks_edit_delete']:
+            if not st or not (st['allow_marks_edit_delete'] or own_edit_right(viewer)):
                 return refuse("Edit & Delete marks is switched off. Ask your admin to turn it on.", 403)
 
             if is_staff:
@@ -9852,7 +9859,7 @@ def update_school_profile(
 
 @app.get("/admin/student/edit/{school_id}/{student_id}", response_class=HTMLResponse)
 def edit_student_view(school_id: int, student_id: int, request: Request):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -9984,7 +9991,7 @@ def backend_edit_student(
     class_id: int = Form(...),
     stream: str = Form(None)
 ):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
 
@@ -10434,7 +10441,7 @@ def toggle_staff_verification(school_id: int, request: Request, user_id: int = F
 
 @app.post("/api/v1/scores/upsert/{school_id}")
 def upsert_individual_score(school_id: int, request: Request, student_id: int = Form(...), learning_area_id: int = Form(...), cycle_name: str = Form(...), raw_score: float = Form(...)):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     with get_db_connection() as conn:
@@ -10469,7 +10476,7 @@ def upsert_individual_score(school_id: int, request: Request, student_id: int = 
 
 @app.post("/api/v1/scores/delete/{school_id}")
 def drop_individual_score(school_id: int, request: Request, score_id: int = Form(...), student_id: int = Form(...)):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     with get_db_connection() as conn:
@@ -10594,6 +10601,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
 
     is_paper_mode = form_data.get("is_paper_mode") == "1"
     skipped_entries = 0
+    locked, locked_count = marks_locked(school_id, viewer), 0
 
     if is_paper_mode:
         try:
@@ -10652,6 +10660,14 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
                     else:
                         percentage = round(p2 / paper2_max * 100, 2)
 
+                    if locked:
+                        cur.execute("SELECT 1 FROM student_scores WHERE student_id = %s AND learning_area_id = %s "
+                                    "AND cycle_name = %s AND term = %s AND year = %s;",
+                                    (sid, learning_area_id, cycle_name, active_term, active_year))
+                        if cur.fetchone():
+                            locked_count += 1
+                            continue
+
                     cur.execute("""
                         SELECT id FROM paper_based_scores
                         WHERE student_id = %s AND learning_area_id = %s AND cycle_name = %s AND term = %s AND year = %s;
@@ -10689,7 +10705,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
         if skipped_entries:
             logger.warning(f"Bulk paper-score save for school {school_id} skipped {skipped_entries} invalid/mismatched entries.")
 
-        saved_count = len([1 for m in student_papers.values() if m.get("paper1") is not None or m.get("paper2") is not None]) - skipped_entries
+        saved_count = len([1 for m in student_papers.values() if m.get("paper1") is not None or m.get("paper2") is not None]) - skipped_entries - locked_count
 
         redirect_params = urllib.parse.urlencode({
             "grade_name": form_data.get("grade_name", ""),
@@ -10753,7 +10769,9 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
                         WHERE student_id = %s AND learning_area_id = %s AND cycle_name = %s AND term = %s AND year = %s;
                     """, (target_student_id, learning_area_id, cycle_name, active_term, active_year))
                     existing_row = cur.fetchone()
-                    if existing_row:
+                    if existing_row and locked:
+                        locked_count += 1
+                    elif existing_row:
                         cur.execute("""
                             UPDATE student_scores SET raw_score = %s, entered_marks = %s, entered_out_of = %s
                             WHERE id = %s;
@@ -10773,7 +10791,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
     saved_count = sum(
         1 for key, val in form_data.items()
         if key.startswith("score_") and str(val).strip() != ""
-    ) - skipped_entries
+    ) - skipped_entries - locked_count
 
     if saved_count > 0:
         with get_db_connection() as conn:
