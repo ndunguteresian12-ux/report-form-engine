@@ -163,6 +163,17 @@ background:#12233f;color:#fff;font:700 13px system-ui;cursor:pointer}@media prin
 </script>""".replace("FLIP", _FLIP)
 
 
+# Laptop layout: narrow single-column pages use the width available. Phones are unchanged.
+_WIDE = """<style>@media screen and (min-width:1024px){
+body>div.mx-auto.space-y-4:is(.max-w-lg,.max-w-xl,.max-w-2xl,.max-w-3xl){max-width:64rem}
+body>div.mx-auto.space-y-4.max-w-md{max-width:40rem}
+/* settings: cards side by side */
+body>div.mx-auto:has(form[action^="/api/v1/settings/"]){max-width:76rem;columns:2;column-gap:1rem}
+body>div.mx-auto:has(form[action^="/api/v1/settings/"])>*{break-inside:avoid;margin-bottom:1rem}
+body>div.mx-auto:has(form[action^="/api/v1/settings/"])>a:first-child{display:block;column-span:all}
+}</style>"""
+
+
 async def _add_dark_mode(request, call_next):
     response = await call_next(request)
     if ("text/html" not in response.headers.get("content-type", "")
@@ -172,7 +183,7 @@ async def _add_dark_mode(request, call_next):
     for tag in (b"</head>", b"</body>"):
         at = body.lower().find(tag) if tag == b"</head>" else body.lower().rfind(tag)
         if at >= 0:
-            body = body[:at] + _DARK.encode() + body[at:]
+            body = body[:at] + (_WIDE + _DARK).encode() + body[at:]
             break
     new = Response(body, status_code=response.status_code)
     new.raw_headers = [h for h in response.raw_headers if h[0].lower() != b"content-length"] + [
