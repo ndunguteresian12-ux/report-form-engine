@@ -42,6 +42,7 @@ from psycopg2.extras import execute_values
 from fastapi import APIRouter, Request, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, JSONResponse
 
+import textbooks
 from shared import (
     esc,
     get_db_connection,
@@ -116,6 +117,12 @@ def _create_library_tables():
             """)
             # Lesson-level content. A sub-strand can have curated lesson topics
             # (each with exactly the three outcomes, activities, question,
+            # The textbook each school uses for a grade and subject.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS school_textbooks (
+                    school_id INTEGER NOT NULL, grade_key TEXT NOT NULL, subject_key TEXT NOT NULL,
+                    title TEXT NOT NULL, PRIMARY KEY (school_id, grade_key, subject_key));
+            """)
             # resources and assessment that appear in a printed scheme). If it
             # has none, the engine derives them from the KICD outcomes.
             cur.execute("""
@@ -635,6 +642,7 @@ BUILDER_PAGE = """
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Term</label><select id="term" name="term" class="w-full border p-2.5 rounded-xl text-sm bg-white"></select></div>
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Year</label><input id="year" name="year" type="number" value="__YEAR__" class="w-full border p-2.5 rounded-xl text-sm"></div>
                 __TEACHER_FIELD__
+                <div class="col-span-2 sm:col-span-3"><label class="text-xs font-bold text-slate-600 block mb-1">Textbook (listed first under learning resources)</label><input id="textbook" name="textbook" list="textbookList" maxlength="200" autocomplete="off" placeholder="Choose a suggestion or type the title your school uses" class="w-full border p-2.5 rounded-xl text-sm"><datalist id="textbookList"></datalist></div>
             </div>
             <div id="existingBanner" class="hidden mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900"></div>
             <h3 class="text-sm font-black text-slate-700 mt-5 mb-3">Term calendar</h3>
@@ -707,7 +715,21 @@ function onGrade(wantedSubject, wantedStream) {
     fillSelect($('stream'), ['ALL'].concat(STREAMS[grade] || []), wantedStream);
     loadOutline();
 }
+let textbookRequest = 0;
+async function loadTextbooks() {
+    const mine = ++textbookRequest, grade = $('grade').value, subject = $('subject').value;
+    $('textbook').value = ''; $('textbookList').innerHTML = '';
+    if (!grade || !subject) return;
+    try {
+        const q = new URLSearchParams({ grade, subject });
+        const d = await (await fetch(`/api/v1/schemes/library/${SID}/textbooks?` + q, { credentials: 'same-origin' })).json();
+        if (mine !== textbookRequest) return;
+        d.options.forEach(t => { const o = document.createElement('option'); o.value = t; $('textbookList').appendChild(o); });
+        if (!$('textbook').value) $('textbook').value = d.saved;
+    } catch (e) { /* the title can still be typed */ }
+}
 async function loadOutline() {
+    loadTextbooks();
     const level = $('level').value, grade = $('grade').value, subject = $('subject').value;
     outline = [];
     refreshAllocation(); renderStrip();
@@ -1025,6 +1047,27 @@ def scheme_library_outline(school_id: int, request: Request, level: str, grade: 
     return JSONResponse({"strands": strands})
 
 
+def _textbook_keys(grade, subject):
+    return _normalize_match_key(grade), _normalize_match_key(subject)
+
+
+@router.get("/api/v1/schemes/library/{school_id}/textbooks")
+def scheme_textbooks(school_id: int, request: Request, grade: str, subject: str):
+    auth_error = require_school_session(request, school_id)
+    if auth_error:
+        return auth_error
+    number = re.search(r"grade\s*(\d+)", grade or "", re.I)   # not PP1 / PP2
+    options = []
+    if number and not re.search(r"islam|sign|ksl", subject, re.I):
+        options = textbooks.suggestions(int(number.group(1)), canonical_subject(subject))
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT title FROM school_textbooks WHERE school_id = %s AND grade_key = %s AND subject_key = %s;",
+                        (school_id, *_textbook_keys(grade, subject)))
+            row = cur.fetchone()
+    return JSONResponse({"options": options, "saved": row["title"] if row else ""})
+
+
 @router.post("/api/v1/schemes/builder/{school_id}/generate")
 async def scheme_builder_generate(school_id: int, request: Request):
     auth_error = require_school_session(request, school_id)
@@ -1049,6 +1092,7 @@ async def scheme_builder_generate(school_id: int, request: Request):
     midterm_week = _int_in_range(form.get("midterm_week"), 0, 0, 20)
     midterm_days = _int_in_range(form.get("midterm_days"), 5, 1, 5)
     fit = form.get("fit") == "1"
+    textbook = " ".join((form.get("textbook") or "").split())[:200]
 
     if level not in CURRICULUM_LEVELS or not grade or not subject:
         raise HTTPException(status_code=400, detail="Please choose a level, grade and subject.")
@@ -1137,6 +1181,14 @@ async def scheme_builder_generate(school_id: int, request: Request):
             """, (school_id, first["subject_name"], first["grade_name"], level, stream, term, year, teacher_id, viewer["id"], weeks, lpw))
             copy_id = cur.fetchone()["id"]
 
+            if textbook:
+                for r in rows:
+                    if r["lesson_number"]:  # breaks and exam weeks have no resources
+                        r["learning_resources"] = f"- {textbook}\n{r['learning_resources']}".strip()
+                cur.execute("""
+                    INSERT INTO school_textbooks (school_id, grade_key, subject_key, title) VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (school_id, grade_key, subject_key) DO UPDATE SET title = EXCLUDED.title;
+                """, (school_id, *_textbook_keys(grade, subject), textbook))
             fields = ("week_number", "lesson_number", "strand", "sub_strand", "learning_outcomes", "learning_experiences",
                       "key_inquiry_questions", "learning_resources", "assessment_methods", "reflection")
             execute_values(cur, f"INSERT INTO scheme_copy_rows (copy_id, sort_order, {', '.join(fields)}) VALUES %s",
