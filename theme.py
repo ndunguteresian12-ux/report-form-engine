@@ -1,4 +1,5 @@
 """Shared look for the portals. Presentation only: no data, routes or forms change."""
+from starlette.responses import Response
 
 _STAFF = """<style>
 :root{--navy:#12233f;--green:#0b6b4f;--line:#e3e8ef}
@@ -116,48 +117,68 @@ def theme_head(portal: str = "staff") -> str:
     return (_PRO if portal == "pro" else _base_head(portal)) + _POLISH
 
 
-# Dark mode. Screen only, so printed pages stay black on white.
-def _dark_css() -> str:
-    d = "html.eh-dark "
-    colors = ("slate", "gray", "emerald", "green", "teal", "indigo", "violet", "purple", "blue", "sky",
-              "amber", "yellow", "orange", "rose", "red")
-    def pick(prefix, shades):
-        return ",".join(f'{d}[class^="{prefix}-{c}-{s}"],{d}[class*=" {prefix}-{c}-{s}"]' for c in colors for s in shades)
-    return ("<style>@media screen{"
-            "html.eh-dark{color-scheme:dark}"
-            f"{d}body{{background:#0d1524!important;color:#dbe4f0!important}}"
-            f"{d}.bg-white,{d}.eh-jump a,{d}table{{background-color:#162235!important;color:#dbe4f0}}"
-            + pick("bg", (50, 100)) + "{background-color:#1e2c44!important}"
-            + pick("text", (600, 700, 800, 900, 950)) + "{color:#cfdaea!important}"
-            + pick("border", (50, 100, 200, 300)) + "{border-color:#2c3d5a!important}"
-            f"{d}h1,{d}h2,{d}h3,{d}table th,{d}.eh-tools strong,{d}.eh-jump a{{color:#eef3fa!important}}"
-            f"{d}table th{{background:#22324d!important}}"
-            f"{d}table tbody tr:hover{{background:#1e2c44!important}}"
-            f"{d}input,{d}select,{d}textarea{{background:#0f1a2c!important;color:#eef3fa!important;border-color:#33466a!important}}"
-            "}.eh-mode{position:fixed;left:14px;bottom:14px;z-index:90;padding:10px 14px;border-radius:999px;border:1px solid #64748b;"
-            "background:#12233f;color:#fff;font:700 13px system-ui;cursor:pointer}@media print{.eh-mode{display:none}}</style>")
-
-
-_DARK = _dark_css() + """<script>
+# Dark mode for every page. One overlay flips light and dark while keeping hues, so
+# text stays readable on pages this file knows nothing about. Screen only.
+_FLIP = "invert(.9) hue-rotate(180deg)"
+_DARK = """<style>@media screen{
+html.eh-dark::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:2147483646;
+-webkit-backdrop-filter:FLIP saturate(1.35) brightness(1.12);backdrop-filter:FLIP saturate(1.35) brightness(1.12)}
+/* pictures, and areas that are already dark, are flipped twice so they look as designed */
+html.eh-dark img,html.eh-dark video,html.eh-dark .eh-keep{filter:FLIP}
+html.eh-dark .eh-keep img{filter:none}}
+.eh-mode.in-bar{position:static;z-index:auto;background:transparent;color:inherit;border:1px solid currentColor;border-radius:8px;padding:7px 12px;margin-left:8px;white-space:nowrap}
+.eh-mode{position:fixed;left:14px;bottom:14px;z-index:2147483647;padding:10px 14px;border-radius:999px;border:1px solid #94a3b8;
+background:#12233f;color:#fff;font:700 13px system-ui;cursor:pointer}@media print{.eh-mode{display:none}}</style>
+<script>
 (function(){
+  if(window.ehMode) return; window.ehMode=1;
   const root=document.documentElement; let saved=null;
   try{saved=localStorage.getItem('ehTheme')}catch(e){}
-  root.classList.toggle('eh-dark', saved==='dark');   // applied before the page paints
-  document.addEventListener('DOMContentLoaded',()=>{
+  root.classList.toggle('eh-dark', saved==='dark');
+  // Only headers and sidebars that are already dark are left as they are.
+  const keepDark=()=>{
+    const c=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+    for(const el of document.querySelectorAll('header,aside')){
+      const s=getComputedStyle(el); c.clearRect(0,0,1,1); c.fillStyle='rgba(0,0,0,0)'; c.fillStyle=s.backgroundColor; c.fillRect(0,0,1,1);
+      const [r,g,b,a]=c.getImageData(0,0,1,1).data;
+      el.classList.toggle('eh-keep', s.backgroundImage.includes('gradient') || (a>0 && .2126*r+.7152*g+.0722*b<128));
+    }
+  };
+  addEventListener('load',()=>setTimeout(keepDark,300));
+  const add=()=>{
+    keepDark();
     const b=document.createElement('button'); b.type='button'; b.className='eh-mode';
-    const label=()=>b.textContent=root.classList.contains('eh-dark')?'☀ Light':'☾ Dark';
-    b.onclick=()=>{const on=root.classList.toggle('eh-dark');try{localStorage.setItem('ehTheme',on?'dark':'light')}catch(e){}label()};
-    label(); document.body.append(b);
-  });
+    const label=()=>b.textContent=root.classList.contains('eh-dark')?'\u2600 Light':'\u263e Dark';
+    b.onclick=()=>{keepDark();const on=root.classList.toggle('eh-dark');try{localStorage.setItem('ehTheme',on?'dark':'light')}catch(e){}label()};
+    label();
+    // In the top bar when the page has one; bottom left otherwise.
+    const bar=document.querySelector('header');
+    if(!bar){document.body.append(b);return}
+    const last=bar.lastElementChild;
+    b.classList.add('in-bar');
+    (last&&/^(DIV|NAV)$/.test(last.tagName)&&last.querySelector('a,button')?last:bar).append(b);
+  };
+  document.readyState==='loading'?document.addEventListener('DOMContentLoaded',add):add();
 })();
-</script>"""
-
-_light_theme_head, _light_learner_head = theme_head, learner_head
+</script>""".replace("FLIP", _FLIP)
 
 
-def theme_head(portal: str = "staff") -> str:
-    return _light_theme_head(portal) + _DARK
+async def _add_dark_mode(request, call_next):
+    response = await call_next(request)
+    if ("text/html" not in response.headers.get("content-type", "")
+            or "attachment" in response.headers.get("content-disposition", "")):
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    for tag in (b"</head>", b"</body>"):
+        at = body.lower().find(tag) if tag == b"</head>" else body.lower().rfind(tag)
+        if at >= 0:
+            body = body[:at] + _DARK.encode() + body[at:]
+            break
+    new = Response(body, status_code=response.status_code)
+    new.raw_headers = [h for h in response.raw_headers if h[0].lower() != b"content-length"] + [
+        (b"content-length", str(len(body)).encode())]
+    return new
 
 
-def learner_head() -> str:
-    return _light_learner_head() + _DARK
+def install_dark_mode(app):
+    app.middleware("http")(_add_dark_mode)
