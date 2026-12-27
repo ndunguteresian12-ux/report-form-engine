@@ -1406,6 +1406,8 @@ from theme import theme_head
 from subscription_gate import install_subscription_gate
 install_subscription_gate(app)
 install_security(app)
+from theme import install_dark_mode
+install_dark_mode(app)
 
 # --- Timetabling module (extracted to its own file — see timetable_routes.py) ---
 from timetable_routes import router as timetable_router, bootstrap_timetable_schema, get_education_levels_for_school
