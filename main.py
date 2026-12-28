@@ -4706,6 +4706,9 @@ def undo_last_promotion(school_id: int, history_id: int, request: Request):
             if history_row['old_active_term'] and history_row['old_active_year']:
                 cur.execute("UPDATE school_settings SET active_term = %s, active_year = %s WHERE school_id = %s;", (history_row['old_active_term'], history_row['old_active_year'], school_id))
 
+            from class_advance import restore_teachers
+            with conn.cursor() as plain:
+                restore_teachers(plain, school_id, history_id)
             cur.execute("UPDATE class_promotion_history SET reverted_at = NOW() WHERE id = %s;", (history_id,))
             conn.commit()
             log_audit_action(cur, request, school_id, "classes_promotion_undone", f"Super admin undid promotion history id {history_id} — {len(affected)} student(s) restored")
@@ -11122,21 +11125,30 @@ def promote_school_classes(school_id: int, request: Request):
                 old_term, old_year, next_term, next_year = None, None, None, None
                 if settings_row:
                     old_term, old_year = settings_row[0], settings_row[1]
-                    from finance_routes import run_carry_forward_balances, _next_term_year
-                    next_term, next_year = _next_term_year(old_term, old_year)
-                    recorded_by = request.cookies.get("session_user_id")
-                    carried_count = run_carry_forward_balances(
-                        cur, school_id, old_term, old_year, next_term, next_year,
-                        recorded_by, note_prefix="Carried forward (class promotion)"
-                    )
-                    audit_lines.append(("fee_balances_carried_forward", f"{old_term} {old_year} -> {next_term} {next_year} (promotion): {carried_count} balance(s) carried"))
+                    if old_term == "Term 1":
+                        # The new year is already set in Settings, which carried the balances then.
+                        next_term, next_year = old_term, old_year
+                    elif old_term != "Term 3":
+                        conn.rollback()
+                        return HTMLResponse(f'<p style="font:16px system-ui;padding:24px">Classes are advanced at year end. '
+                                            f'This school is in {esc(old_term)} {old_year}, so nothing was changed. '
+                                            f'<a href="/admin/school-settings/{school_id}">Back to School Settings</a></p>', status_code=409)
+                    else:
+                        from finance_routes import run_carry_forward_balances, _next_term_year
+                        next_term, next_year = _next_term_year(old_term, old_year)
+                        recorded_by = request.cookies.get("session_user_id")
+                        carried_count = run_carry_forward_balances(
+                            cur, school_id, old_term, old_year, next_term, next_year,
+                            recorded_by, note_prefix="Carried forward (class promotion)"
+                        )
+                        audit_lines.append(("fee_balances_carried_forward", f"{old_term} {old_year} -> {next_term} {next_year} (promotion): {carried_count} balance(s) carried"))
 
-                    # Roll the school's active term/year forward in the SAME
-                    # transaction, so a later Settings save can't recompute
-                    # the carry-forward against already-promoted classes.
-                    cur.execute("UPDATE school_settings SET active_term = %s, active_year = %s WHERE school_id = %s;", (next_term, next_year, school_id))
-                    if old_year != next_year:
-                        roll_forward_scheme_copies(cur, school_id, old_year, next_year)
+                        # Roll the school's active term/year forward in the SAME
+                        # transaction, so a later Settings save can't recompute
+                        # the carry-forward against already-promoted classes.
+                        cur.execute("UPDATE school_settings SET active_term = %s, active_year = %s WHERE school_id = %s;", (next_term, next_year, school_id))
+                        if old_year != next_year:
+                            roll_forward_scheme_copies(cur, school_id, old_year, next_year)
 
                 # Snapshot every student about to be affected, BEFORE any
                 # change — this is what lets a super admin precisely undo
@@ -11200,6 +11212,10 @@ def promote_school_classes(school_id: int, request: Request):
                     pass
 
                 # Any super admin authorisation is single-use: spent now.
+                from class_advance import move_teachers
+                moved, left = move_teachers(cur, school_id, history_id)
+                audit_lines.append(("teachers_advanced", f"{moved} teacher assignment(s) moved with their class; {left} to be set by the admin"))
+
                 cur.execute("UPDATE school_settings SET advance_authorised_at = NULL, advance_authorised_by_user_id = NULL WHERE school_id = %s;", (school_id,))
 
                 # ONE commit for the whole advance. If anything above fails,
