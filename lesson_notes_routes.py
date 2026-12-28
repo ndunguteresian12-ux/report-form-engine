@@ -158,7 +158,7 @@ document.getElementById('photo').onchange=async e=>{{const f=e.target.files[0]; 
     if(!res.ok||res.redirected) throw 0; add('[photo:'+(await res.json()).id+'] Caption'); msg.textContent='Added. Save notes to keep it.'}}
   catch(x){{msg.textContent='Could not upload that photo.'}} e.target.value=''}};}})();
 </script>"""
-    sheet = f"""<section class="sheet plan"><h1>{esc(school)}</h1><h2>LESSON NOTES</h2>
+    sheet = f"""<section class="sheet plan" data-w="{esc(week)}" data-l="{esc(lesson)}"><h1>{esc(school)}</h1><h2>LESSON NOTES</h2>
 <p><b>{esc(copy['subject_name'])}</b> · {esc(copy['grade_name'])} · {esc(copy['term'])} {esc(copy['year'])} · Week: {esc(week)} · Lesson: {esc(lesson)}</p>
 <p><b>{esc(row['strand'])}: {esc(row['sub_strand'])}</b></p>{_render(body, base + '/notes/photo')}</section>"""
     import document_billing

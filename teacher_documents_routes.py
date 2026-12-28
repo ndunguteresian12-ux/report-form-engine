@@ -195,7 +195,7 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
             return (f'<{tag} class="{css}" contenteditable data-w="{esc(_key(row)[0])}" data-l="{esc(_key(row)[1])}" '
                     f'data-f="{field}"{style} {attrs}>{inner}</{tag}>')
 
-        plans.append(f"""<section class="sheet plan"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
+        plans.append(f"""<section class="sheet plan" data-w="{esc(_key(row)[0])}" data-l="{esc(_key(row)[1])}"><h1>{esc(school)}</h1><h2>LESSON PLAN</h2>
 <p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])}</p>
 <table><tr><th>Learning area</th><th>Grade</th><th>Date</th><th>Time</th><th>Roll</th></tr>
 <tr><td>{esc(copy['subject_name'])}</td><td>{esc(copy['grade_name'])} {esc(copy.get('stream'))}</td>
