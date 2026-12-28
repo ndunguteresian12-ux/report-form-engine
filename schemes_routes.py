@@ -1514,8 +1514,12 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
         if has_scheme_print_unlock(copy_id, viewer['id'], copy['year']):
             print_button = f'<a href="/schemes/print/{school_id}/{copy_id}" target="_blank" class="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🖨 Print ✅</a>'
         else:
-            price = get_billing_settings()["scheme_print_amount"]
-            print_button = f'<a href="/schemes/pay/{school_id}/{copy_id}" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🔒 Unlock Print (KES {price:,.0f})</a>'
+            from document_billing import has_free_scheme
+            if has_free_scheme(viewer['id']):
+                print_button = f'<a href="/schemes/print/{school_id}/{copy_id}" target="_blank" class="bg-slate-800 text-white px-4 py-2 rounded-xl text-xs font-bold">🖨 Print (first one FREE)</a>'
+            else:
+                price = get_billing_settings()["scheme_print_amount"]
+                print_button = f'<a href="/schemes/pay/{school_id}/{copy_id}" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🔒 Unlock Print (KES {price:,.0f})</a>'
 
     return translate(copy["subject_name"], f"""
     <!DOCTYPE html>
@@ -1653,7 +1657,9 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     from mpesa_routes import BILLING_ENFORCED
     if BILLING_ENFORCED and viewer and viewer['role'] == 'staff':
         from mpesa_routes import has_scheme_print_unlock
-        if not has_scheme_print_unlock(copy_id, viewer['id'], copy['year']):
+        from document_billing import free_first_scheme
+        if not (has_scheme_print_unlock(copy_id, viewer['id'], copy['year'])
+                or free_first_scheme(copy_id, viewer['id'], school_id, copy['year'])):
             return RedirectResponse(url=f"/schemes/pay/{school_id}/{copy_id}", status_code=303)
 
     teacher_display_name = staff["full_name"] or "___________________"

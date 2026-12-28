@@ -6,7 +6,7 @@ import psycopg2
 from fastapi import APIRouter, Request, HTTPException, Form
 from fastapi.responses import RedirectResponse, Response
 
-from shared import get_db_connection, require_school_session
+from shared import get_db_connection, require_school_session, get_current_session_user
 from schemes_routes import assert_can_edit_scheme_copy
 from teacher_documents_routes import _load, _page, _foot, _key, _bullets, _PLAN_CSS, esc
 
@@ -161,7 +161,8 @@ document.getElementById('photo').onchange=async e=>{{const f=e.target.files[0]; 
     sheet = f"""<section class="sheet plan"><h1>{esc(school)}</h1><h2>LESSON NOTES</h2>
 <p><b>{esc(copy['subject_name'])}</b> · {esc(copy['grade_name'])} · {esc(copy['term'])} {esc(copy['year'])} · Week: {esc(week)} · Lesson: {esc(lesson)}</p>
 <p><b>{esc(row['strand'])}: {esc(row['sub_strand'])}</b></p>{_render(body, base + '/notes/photo')}</section>"""
-    return _page(school, "Lesson notes", toolbar, _PLAN_CSS + editor + sheet + _foot(staff, school), subject=copy["subject_name"])
+    import document_billing
+    return document_billing.gate(_page(school, "Lesson notes", toolbar, _PLAN_CSS + editor + sheet + _foot(staff, school), subject=copy["subject_name"]), "notes", copy, get_current_session_user(request), school_id)
 
 
 @router.post(_BASE)
