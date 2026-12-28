@@ -28,6 +28,7 @@ import os
 import re
 import logging
 import urllib.parse
+from kiswahili import translate
 from fastapi import APIRouter, Request, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -1516,7 +1517,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             price = get_billing_settings()["scheme_print_amount"]
             print_button = f'<a href="/schemes/pay/{school_id}/{copy_id}" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🔒 Unlock Print (KES {price:,.0f})</a>'
 
-    return f"""
+    return translate(copy["subject_name"], f"""
     <!DOCTYPE html>
     <html>
     <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | {esc(copy['subject_name'])} Scheme</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
@@ -1526,7 +1527,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             <div class="bg-white p-6 rounded-2xl border shadow-xs">
                 <div class="flex items-center justify-between flex-wrap gap-2">
                     <h2 class="text-lg font-black text-slate-800">{esc(copy['subject_name'])} — {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''} ({esc(copy['term'])} {copy['year']})</h2>
-                    {print_button}
+                    {print_button} <a href="/schemes/documents/{school_id}/{copy_id}/lessons" class="bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold">📘 Lesson plans</a>
                 </div>
                 <p class="text-xs text-slate-400 mt-1">Edit any field freely — this is your own copy, changes here never affect the master template or other schools.</p>
                 {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl mt-3'>✅ Saved.</div>" if saved else ""}
@@ -1576,7 +1577,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
         </script>
     </body>
     </html>
-    """
+    """)
 
 
 @router.post("/api/v1/schemes/save/{school_id}/{copy_id}")
@@ -1692,7 +1693,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </tr>
         """
 
-    return f"""
+    return translate(copy["subject_name"], f"""
     <!DOCTYPE html>
     <html>
     <head>
@@ -1786,4 +1787,9 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </div>
     </body>
     </html>
-    """
+    """)
+
+
+# Lesson plans and records of work (imported last: that module uses helpers defined above).
+from teacher_documents_routes import router as _documents_router
+router.include_router(_documents_router)
