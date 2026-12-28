@@ -1,0 +1,57 @@
+=== Grade 9 | Mathematics | Integers
+## Key points
+- Integers are whole numbers: positive, negative and zero.
+- Same signs when multiplying or dividing give a positive answer; different signs give a negative answer.
+- Order of work: brackets, then division and multiplication, then addition and subtraction.
+## Worked example
+(-8) + 3 × (-4) - (-6)
+= -8 + (-12) + 6
+= -14
+## In real life
+graph: Temperature on a cool day (°C) | 6am=11, 9am=17, 12pm=24, 3pm=23, 6pm=18
+The rise from 6 am to 12 pm is 24 - 11 = 13°C. The change from 12 pm to 6 pm is 18 - 24 = -6°C.
+## Check your understanding
+- Work out (-15) ÷ 5 + 7.
+- A learner has Ksh 200 and owes Ksh 350. Write the balance as an integer.
+Answers: 4 and -150.
+=== Grade 9 | Mathematics | Cubes and Cube Roots
+## Key points
+- The cube of a number is the number multiplied by itself three times: 4³ = 4 × 4 × 4 = 64.
+- The cube root reverses this: ∛64 = 4.
+chart: Cubes of 1 to 5 | 1=1, 2=8, 3=27, 4=64, 5=125
+## Worked example: factor method
+216 = 2 × 2 × 2 × 3 × 3 × 3
+Take one factor from each group of three: ∛216 = 2 × 3 = 6.
+## In real life
+A cube-shaped tank of side 2.5 m has volume 2.5³ = 15.625 m³, which holds 15,625 litres.
+## Check your understanding
+- Find 7³.
+- Find ∛1728.
+Answers: 343 and 12.
+=== Grade 9 | Mathematics | Indices and Logarithms
+## Key points
+- In 2⁵, 2 is the base and 5 is the index.
+| Law | Example |
+| aᵐ × aⁿ = aᵐ⁺ⁿ | 2³ × 2² = 2⁵ = 32 |
+| aᵐ ÷ aⁿ = aᵐ⁻ⁿ | 5⁶ ÷ 5⁴ = 5² = 25 |
+| (aᵐ)ⁿ = aᵐⁿ | (3²)² = 3⁴ = 81 |
+| a⁰ = 1 (a is not 0) | 7⁰ = 1 |
+## Common logarithms
+The common logarithm of a number is the power of 10 that gives it. Since 10³ = 1000, log 1000 = 3.
+## Check your understanding
+- Simplify 4⁵ ÷ 4³.
+- Find log 100,000.
+Answers: 16 and 5.
+=== Grade 9 | Mathematics | Compound Proportions and Rates of Work
+## Sharing in a ratio
+Share Ksh 12,000 in the ratio 2 : 3 : 5. There are 10 parts, each Ksh 1,200.
+chart: Shares in Ksh | A=2400, B=3600, C=6000
+## Compound proportion
+4 workers build 60 m of wall in 5 days. Days for 6 workers to build 90 m, at the same rate:
+5 × 90/60 × 4/6 = 5 days.
+## Rates of work
+Pipe A fills a tank in 6 hours and pipe B in 3 hours. In one hour together they fill 1/6 + 1/3 = 1/2 of it, so they take 2 hours.
+## Check your understanding
+- Share 450 oranges in the ratio 4 : 5.
+- 8 people dig a trench in 6 days. How long would 12 people take?
+Answers: 200 and 250; 4 days.
