@@ -180,7 +180,7 @@ async def _add_dark_mode(request, call_next):
             or "attachment" in response.headers.get("content-disposition", "")):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
-    for tag in (b"</head>", b"</body>"):
+    for tag in () if b"eh-nodark" in body else (b"</head>", b"</body>"):   # photo pages stay as designed
         at = body.lower().find(tag) if tag == b"</head>" else body.lower().rfind(tag)
         if at >= 0:
             body = body[:at] + (_WIDE + _DARK).encode() + body[at:]

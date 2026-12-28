@@ -1822,6 +1822,7 @@ def login_portal():
     return f"""<!DOCTYPE html>
     <html lang="en">
     <head>
+        <meta name="eh-nodark">
         <meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="icon" href="{ELIMU_HUB_ICON_DATA_URI}">
         <title>Elimu Hub | School Management System for Kenyan CBC Schools</title>
         <meta name="description" content="Elimu Hub is a school management platform built for Kenyan CBC schools — timetabling, fee management, marks entry, and schemes of work in one place.">
@@ -1844,6 +1845,14 @@ def login_portal():
             #err{{color:#b91c1c}}
             @keyframes in{{from{{opacity:0;transform:translateY(10px)}}}}
             @media (prefers-reduced-motion:reduce){{main{{animation:none}}}}
+            /* registration photo behind a see-through card */
+            body{{color:#fff;background:linear-gradient(160deg,rgba(18,35,63,.55),rgba(11,107,79,.40)),url('/static/login-bg.jpg') center/cover fixed #12233f}}
+            main{{background:rgba(15,23,42,.28);border:2px solid rgba(255,255,255,.45);border-top:8px solid #10b981;
+                 -webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);text-shadow:0 1px 3px rgba(0,0,0,.8)}}
+            p{{color:#f1f5f9}} a{{color:#6ee7b7}}
+            input{{background:rgba(15,23,42,.30);border:2px solid rgba(255,255,255,.55);color:#fff}}
+            input:-webkit-autofill{{-webkit-text-fill-color:#fff;transition:background-color 99999s}}
+            .pw button{{color:#6ee7b7}} #err{{color:#fecaca}}
         </style>
     </head>
     <body>

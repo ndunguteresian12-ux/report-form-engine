@@ -28,7 +28,6 @@ import os
 import re
 import logging
 import urllib.parse
-from kiswahili import translate
 from fastapi import APIRouter, Request, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -1291,98 +1290,11 @@ def schemes_import_process(school_id: int, master_id: int, request: Request, tea
 
 @router.get("/schemes/manage/{school_id}", response_class=HTMLResponse)
 def schemes_manage_school(school_id: int, request: Request):
-    """Admin's view of every imported scheme at their school, and who
-    it's assigned to."""
+    """Admins use the same Schemes of Work page as teachers."""
     auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
-
-    with get_db_connection() as conn:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT name FROM schools WHERE id = %s;", (school_id,))
-            school = cur.fetchone()
-
-            cur.execute("""
-                SELECT c.*, u.full_name AS teacher_name, u.email AS teacher_email
-                FROM scheme_copies c LEFT JOIN users u ON c.teacher_user_id = u.id
-                WHERE c.school_id = %s ORDER BY c.grade_name ASC, c.subject_name ASC;
-            """, (school_id,))
-            copies = cur.fetchall()
-
-            cur.execute("SELECT id, email, full_name FROM users WHERE school_id = %s AND role = 'staff' AND is_verified = TRUE ORDER BY full_name NULLS LAST, email ASC;", (school_id,))
-            staff_members = cur.fetchall()
-
-    # Grouped School → Term → Grade/Class → Scheme(s), per the requested
-    # reorganization — a flat list stops being usable once a school has
-    # imported schemes across multiple terms and grades.
-    by_term = {}
-    for c in copies:
-        by_term.setdefault(c['term'], {}).setdefault(c['grade_name'], []).append(c)
-
-    def _scheme_card(c):
-        staff_options = "".join(f"<option value='{s['id']}' {'selected' if s['id'] == c['teacher_user_id'] else ''}>{esc(s['full_name'] or s['email'])}</option>" for s in staff_members)
-        confirm_msg = f"Remove {c['subject_name']} — {c['grade_name']} from your school? This deletes your school\\'s copy of this scheme permanently, including any edits made to it. This cannot be undone."
-        return f"""
-        <div class="bg-white rounded-2xl border shadow-xs p-4 flex items-center justify-between flex-wrap gap-3">
-            <div>
-                <h3 class="text-sm font-bold text-slate-800">{esc(c['subject_name'])} {esc(c['stream']) if c['stream'] != 'ALL' else ''}</h3>
-                <p class="text-xs text-slate-400">{c['year']}</p>
-            </div>
-            <div class="flex items-center gap-2">
-                <form action="/api/v1/schemes/assign/{school_id}/{c['id']}" method="post" class="flex items-center gap-2">
-                    <select name="teacher_user_id" class="border p-2 rounded-lg text-xs bg-white">
-                        <option value="">— Unassigned —</option>{staff_options}
-                    </select>
-                    <button type="submit" class="bg-indigo-700 hover:bg-indigo-800 text-white px-3 py-2 rounded-lg text-xs font-bold transition">Save</button>
-                    <a href="/schemes/edit/{school_id}/{c['id']}" class="text-indigo-700 hover:underline text-xs font-bold ml-1">Edit →</a>
-                </form>
-                <form action="/api/v1/schemes/delete-copy/{school_id}/{c['id']}" method="post" onsubmit="return confirm('{esc(confirm_msg)}');">
-                    <button type="submit" class="text-rose-500 hover:text-rose-700 text-xs font-bold">Remove</button>
-                </form>
-            </div>
-        </div>
-        """
-
-    sections_html = ""
-    for term in sorted(by_term.keys()):
-        grades_html = ""
-        for grade_name in sorted(by_term[term].keys()):
-            cards_html = "".join(_scheme_card(c) for c in by_term[term][grade_name])
-            grades_html += f"""
-            <div class="mb-4">
-                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2 pl-1">{esc(grade_name)}</h3>
-                <div class="space-y-2">{cards_html}</div>
-            </div>
-            """
-        sections_html += f"""
-        <div class="mb-8">
-            <h2 class="text-sm font-black text-slate-700 mb-3 pb-2 border-b-2 border-indigo-100">📅 {esc(term)}</h2>
-            {grades_html}
-        </div>
-        """
-
-    return f"""
-    <!DOCTYPE html>
-    <html>
-    <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | Manage Schemes</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
-    <body class="bg-[#F7F9F8] min-h-screen">
-        <header class="bg-white border-b px-6 sm:px-8 py-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
-            <div>
-                <a href="/admin/dashboard/{school_id}" class="text-slate-400 hover:text-slate-600 text-xs font-bold block mb-1">← Back to Dashboard</a>
-                <h1 class="text-base font-bold text-slate-900">📋 Manage Schemes — {esc(school['name']) if school else ''}</h1>
-                <p class="text-xs text-slate-400">Imported schemes, organized by term and grade.</p>
-            </div>
-            <div class="flex items-center gap-2">
-                <a href="/schemes/builder/{school_id}" class="bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold transition">✨ Create Scheme</a>
-                <a href="/schemes/available/{school_id}" class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-4 py-2 rounded-xl text-xs font-bold transition">Import Legacy</a>
-            </div>
-        </header>
-        <div class="p-4 sm:p-8 max-w-3xl mx-auto">
-            {sections_html or "<p class='text-slate-400 text-sm italic text-center py-8'>No schemes imported yet.</p>"}
-        </div>
-    </body>
-    </html>
-    """
+    return RedirectResponse(url=f"/schemes/my-schemes/{school_id}", status_code=303)
 
 
 @router.post("/api/v1/schemes/delete-copy/{school_id}/{copy_id}")
@@ -1407,21 +1319,6 @@ def schemes_delete_copy(school_id: int, copy_id: int, request: Request):
     return RedirectResponse(url=f"/schemes/manage/{school_id}", status_code=303)
 
 
-@router.post("/api/v1/schemes/assign/{school_id}/{copy_id}")
-def schemes_assign_teacher(school_id: int, copy_id: int, request: Request, teacher_user_id: str = Form("")):
-    auth_error = require_admin_session(request, school_id)
-    if auth_error:
-        return auth_error
-
-    with get_db_connection() as conn:
-        with conn.cursor() as cur:
-            teacher_id = int(teacher_user_id) if teacher_user_id else None
-            cur.execute("UPDATE scheme_copies SET teacher_user_id = %s WHERE id = %s AND school_id = %s;", (teacher_id, copy_id, school_id))
-            conn.commit()
-
-    return RedirectResponse(url=f"/schemes/manage/{school_id}", status_code=303)
-
-
 # ============================================================
 # Staff (teacher) — view schemes assigned to them, edit any field freely
 # (explicit product decision — this is their document to adapt), and
@@ -1436,6 +1333,7 @@ def my_schemes_list(school_id: int, request: Request):
 
     viewer = get_current_session_user(request)
     user_id = viewer["id"] if viewer else None
+    is_admin = bool(viewer and viewer["role"] != "staff")
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT name FROM schools WHERE id = %s;", (school_id,))
@@ -1456,7 +1354,7 @@ def my_schemes_list(school_id: int, request: Request):
     # the school has always been able to see. Another teacher's builder
     # scheme is private and never listed.
     mine = [s for s in all_school_schemes if s["teacher_user_id"] == user_id]
-    shared_legacy = [s for s in all_school_schemes if s["teacher_user_id"] != user_id and (s.get("source") or "master") != "builder"]
+    shared_legacy = [s for s in all_school_schemes if s["teacher_user_id"] != user_id and (is_admin or (s.get("source") or "master") != "builder")]
 
     default_year = settings.get("active_year") or 2026
     term_options = "".join(f"<option>{t}</option>" for t in ("Term 1", "Term 2", "Term 3"))
@@ -1467,7 +1365,7 @@ def my_schemes_list(school_id: int, request: Request):
         badge = "<span class='text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200'>Built by you</span>" if (own and is_builder) else (
             "<span class='text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200'>Assigned to you</span>" if own else "")
         actions = ""
-        if own:
+        if own or is_admin:
             actions = f"""
             <details class="text-xs">
                 <summary class="cursor-pointer text-slate-500 hover:text-slate-800 font-bold select-none">⋯ More</summary>
@@ -1478,7 +1376,7 @@ def my_schemes_list(school_id: int, request: Request):
                         <input type="number" name="year" value="{default_year}" class="border p-1.5 rounded-lg w-20">
                         <button type="submit" class="bg-indigo-700 hover:bg-indigo-800 text-white px-2.5 py-1.5 rounded-lg font-bold">Duplicate</button>
                     </form>
-                    {f'''<form action="/api/v1/schemes/builder/{school_id}/delete/{s['id']}" method="post" onsubmit="return confirm('Delete this scheme permanently, including your edits?');"><button type="submit" class="text-rose-500 hover:text-rose-700 font-bold">Delete this scheme</button></form>''' if is_builder else ""}
+                    {f'''<form action="/api/v1/schemes/builder/{school_id}/delete/{s['id']}" method="post" onsubmit="return confirm('Delete this scheme permanently, including your edits?');"><button type="submit" class="text-rose-500 hover:text-rose-700 font-bold">Delete this scheme</button></form>''' if is_builder or is_admin else ""}
                 </div>
             </details>"""
         return f"""
@@ -1543,6 +1441,7 @@ def my_schemes_list(school_id: int, request: Request):
                 <p class="text-xs text-slate-400">Create a scheme from the KICD curriculum, then edit and print it with your name and TSC number.</p>
             </div>
             <a href="/schemes/builder/{school_id}" class="bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition text-center">✨ Create Scheme of Work</a>
+            {f'<a href="/schemes/available/{school_id}" class="bg-slate-100 text-slate-600 px-4 py-2.5 rounded-xl text-sm font-bold text-center">Import Legacy</a>' if is_admin else ""}
         </header>
         <div class="p-4 sm:p-8 max-w-3xl mx-auto">
             {mine_html or empty_mine}
@@ -1617,7 +1516,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             price = get_billing_settings()["scheme_print_amount"]
             print_button = f'<a href="/schemes/pay/{school_id}/{copy_id}" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition">🔒 Unlock Print (KES {price:,.0f})</a>'
 
-    return translate(copy["subject_name"], f"""
+    return f"""
     <!DOCTYPE html>
     <html>
     <head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Elimu Hub | {esc(copy['subject_name'])} Scheme</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
@@ -1627,7 +1526,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
             <div class="bg-white p-6 rounded-2xl border shadow-xs">
                 <div class="flex items-center justify-between flex-wrap gap-2">
                     <h2 class="text-lg font-black text-slate-800">{esc(copy['subject_name'])} — {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''} ({esc(copy['term'])} {copy['year']})</h2>
-                    {print_button} <a href="/schemes/documents/{school_id}/{copy_id}/lessons" class="bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold">📘 Lesson plans</a><a href="/schemes/documents/{school_id}/{copy_id}/record" class="bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold">🗒 Record of work</a>
+                    {print_button}
                 </div>
                 <p class="text-xs text-slate-400 mt-1">Edit any field freely — this is your own copy, changes here never affect the master template or other schools.</p>
                 {"<div class='bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-2 rounded-xl mt-3'>✅ Saved.</div>" if saved else ""}
@@ -1677,7 +1576,7 @@ def scheme_copy_editor(school_id: int, copy_id: int, request: Request, saved: st
         </script>
     </body>
     </html>
-    """)
+    """
 
 
 @router.post("/api/v1/schemes/save/{school_id}/{copy_id}")
@@ -1759,7 +1658,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
     teacher_display_name = staff["full_name"] or "___________________"
     tsc_display = staff["tsc_number"] or "___________________"
     school_name = school["name"] if school else ""
-    address = ", ".join(p for p in ((school or {}).get("physical_address"), (school or {}).get("sub_county")) if p)
+    class_name = f"{copy['grade_name']} {copy['stream'] if copy['stream'] not in (None, '', 'ALL', 'SINGLE STREAM') else ''}".strip()
 
     logo_src = school.get('logo_url') if school else None
     logo_html = ""
@@ -1793,7 +1692,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </tr>
         """
 
-    return translate(copy["subject_name"], f"""
+    return f"""
     <!DOCTYPE html>
     <html>
     <head>
@@ -1805,7 +1704,25 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             @page {{ size: A4 landscape; margin: 0; }}
             .gap td {{ height: 8mm; border: none; padding: 0; }}
             body {{ font-family: Arial, sans-serif; color: #1e293b; padding: 16px; font-size: 14px; }}
-            @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .doc {{ padding: 0 8mm; }} .letterhead {{ padding-top: 8mm; }} }}
+            @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .letterhead {{ padding-top: 8mm; }} }}
+            /* cover page: a sheet of its own, A4 landscape */
+            * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+            .cover {{ box-sizing: border-box; height: 190mm; margin-bottom: 24px; border: 2.5mm solid #12233f; padding: 2mm; text-align: center; }}
+            .cover .frame {{ box-sizing: border-box; height: 100%; border: .4mm solid #0b6b4f; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6mm; }}
+            .cover img {{ width: 28mm !important; height: 28mm !important; margin-bottom: 4mm; }}
+            .cover h1, .cover h2 {{ font-family: Cambria, Georgia, serif; color: #12233f; margin: 0; overflow-wrap: anywhere; }}
+            .cover h1 {{ font-size: 30px; text-transform: uppercase; letter-spacing: 1px; }}
+            .cover .rule {{ width: 45mm; height: 1.2mm; background: #0b6b4f; margin: 5mm 0; }}
+            .cover .kind {{ margin: 0 0 3mm; font-size: 14px; letter-spacing: 5px; text-transform: uppercase; color: #0b6b4f; font-weight: bold; }}
+            .cover h2 {{ font-size: 44px; }}
+            .cover .class {{ margin: 3mm 0 0; font-size: 22px; font-weight: bold; }}
+            .cover .when {{ margin: 2mm 0 0; font-size: 17px; color: #475569; }}
+            .cover dl {{ display: flex; margin: 10mm 0 0; border-top: .3mm solid #cbd5e1; border-bottom: .3mm solid #cbd5e1; }}
+            .cover dl div {{ padding: 4mm 12mm; min-width: 55mm; }}
+            .cover dl div + div {{ border-left: .3mm solid #cbd5e1; }}
+            .cover dt {{ font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #64748b; }}
+            .cover dd {{ margin: 1.5mm 0 0; font-size: 17px; font-weight: bold; }}
+            @media print {{ .cover {{ height: 209mm; margin: 0; border-width: 0; padding: 9mm; break-after: page; }} .cover .frame {{ border: 2.5mm double #12233f; }} .doc {{ padding: 0; }} .letterhead, table, .doc > p {{ margin-left: 8mm !important; margin-right: 8mm !important; width: auto; }} .letterhead table {{ margin-left: 0 !important; }} .doc > table {{ width: calc(100% - 16mm); }} }}
             table {{ width: 100%; border-collapse: collapse; margin-top: 10px; table-layout: fixed; }}
             th {{ background: #f1f5f9; border: 1px solid #cbd5e1; padding: 8px; font-size: 13px; text-transform: uppercase; }}
             td {{ font-size: 13px; line-height: 1.4; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }}
@@ -1816,12 +1733,26 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         <div class="no-print" style="text-align:right; margin-bottom:12px;">
             <button onclick="window.print()" style="background:#4f46e5;color:white;border:none;padding:10px 18px;border-radius:8px;font-weight:bold;cursor:pointer;">🖨 Print / Save as PDF</button>
         </div>
+        <section class="cover">
+            <div class="frame">
+                {logo_html}
+                <h1>{esc(school_name)}</h1>
+                <div class="rule"></div>
+                <p class="kind">Scheme of Work</p>
+                <h2>{esc(copy['subject_name'])}</h2>
+                <p class="class">{esc(class_name)}</p>
+                <p class="when">{esc(copy['term'])} &nbsp;&middot;&nbsp; {copy['year']}</p>
+                <dl>
+                    <div><dt>Teacher</dt><dd>{esc(teacher_display_name)}</dd></div>
+                    <div><dt>TSC Number</dt><dd>{esc(tsc_display)}</dd></div>
+                </dl>
+            </div>
+        </section>
         <div class="letterhead">
         <div style="display:flex;align-items:center;gap:14px;border-bottom:3px double #4f46e5;padding-bottom:10px;">
             {logo_html}
             <div>
                 <h1 style="margin:0;font-size:21px;">{esc(school_name)}</h1>
-                <p style="margin:2px 0 0;font-size:13px;">{esc(address)}</p>
                 <p style="margin:2px 0 0;font-size:15px;font-weight:bold;">SCHEME OF WORK</p>
             </div>
         </div>
@@ -1829,7 +1760,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Teacher:</b> {esc(teacher_display_name)}</td>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>TSC No.:</b> {esc(tsc_display)}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Subject:</b> {esc(copy['subject_name'])}</td>
+                <td style="border:none;padding:3px 0;font-size:14px;"><b>Learning Area:</b> {esc(copy['subject_name'])}</td>
             </tr>
             <tr>
                 <td style="border:none;padding:3px 0;font-size:14px;"><b>Grade:</b> {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''}</td>
@@ -1855,9 +1786,4 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
         </div>
     </body>
     </html>
-    """)
-
-
-# Lesson plans and records of work (imported last: that module uses helpers defined above).
-from teacher_documents_routes import router as _documents_router
-router.include_router(_documents_router)
+    """

@@ -1005,11 +1005,8 @@ def scheme_builder_page(school_id: int, request: Request, level: str = "", grade
 
     active_term = term if term in TERMS else (settings.get("active_term") if settings.get("active_term") in TERMS else "Term 1")
     year = settings.get("active_year") or 2026
-    teacher_field = "" if is_staff else (
-        "<div class='col-span-2'><label class='text-xs font-bold text-slate-600 block mb-1'>Assign to Teacher</label>"
-        f"<select name='teacher_user_id' class='w-full border p-2.5 rounded-xl text-sm bg-white'><option value=''>— Assign later —</option>{teachers_options}</select></div>"
-    )
-    back_url = f"/schemes/my-schemes/{school_id}" if is_staff else f"/schemes/manage/{school_id}"
+    teacher_field = ""  # a scheme belongs to whoever creates it; nobody assigns one
+    back_url = f"/schemes/my-schemes/{school_id}"
 
     page = BUILDER_PAGE
     for key, value in {
@@ -1046,7 +1043,7 @@ def scheme_builder_existing(school_id: int, request: Request, grade: str, subjec
     if auth_error:
         return auth_error
     viewer = get_current_session_user(request)
-    teacher_id = viewer["id"] if viewer["role"] == "staff" else (int(teacher_user_id) if teacher_user_id.isdigit() else None)
+    teacher_id = viewer["id"]
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             existing = _find_existing_scheme(cur, school_id, grade, subject, stream or "ALL", term, year, teacher_id)
@@ -1147,15 +1144,7 @@ async def scheme_builder_generate(school_id: int, request: Request):
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            if viewer["role"] == "staff":
-                teacher_id = viewer["id"]
-            else:
-                raw_teacher = (form.get("teacher_user_id") or "").strip()
-                teacher_id = int(raw_teacher) if raw_teacher.isdigit() else None
-                if teacher_id is not None:
-                    cur.execute("SELECT 1 FROM users WHERE id = %s AND school_id = %s;", (teacher_id, school_id))
-                    if not cur.fetchone():
-                        raise HTTPException(status_code=400, detail="That teacher does not belong to this school.")
+            teacher_id = viewer["id"]
 
             cur.execute("""
                 SELECT ss.*, st.strand_number, st.strand_name, st.subject_name, st.grade_name
@@ -1235,7 +1224,7 @@ def scheme_builder_duplicate(school_id: int, copy_id: int, request: Request, ter
             if not can_edit_scheme_copy(viewer, original):
                 raise HTTPException(status_code=403, detail="This scheme belongs to another teacher.")
 
-            owner = viewer["id"] if viewer["role"] == "staff" else original["teacher_user_id"]
+            owner = viewer["id"]
             cur.execute("""
                 INSERT INTO scheme_copies (school_id, master_id, subject_name, grade_name, education_level, stream, term, year,
                                            teacher_user_id, teacher_name_override, tsc_number_override, imported_by_user_id, source, weeks_planned, lessons_per_week)
@@ -1273,7 +1262,7 @@ def scheme_builder_delete(school_id: int, copy_id: int, request: Request):
                 raise HTTPException(status_code=403, detail="You can only delete schemes you created.")
             cur.execute("DELETE FROM scheme_copies WHERE id = %s AND school_id = %s;", (copy_id, school_id))
             conn.commit()
-    back = f"/schemes/my-schemes/{school_id}" if viewer["role"] == "staff" else f"/schemes/manage/{school_id}"
+    back = f"/schemes/my-schemes/{school_id}"
     return RedirectResponse(url=back, status_code=303)
 
 
