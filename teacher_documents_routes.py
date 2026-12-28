@@ -218,6 +218,7 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
     options = "".join(f'<option value="{esc(w)}"{" selected" if w == week else ""}>Week {esc(w)}</option>' for w in weeks)
     toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
 <a href="/schemes/documents/{school_id}/{copy_id}/record">Record of work</a>
+<a href="/schemes/documents/{school_id}/{copy_id}/notes">Lesson notes</a>
 <form method="get"><select name="week" onchange="this.form.submit()">{options}<option value="all"{" selected" if week == "all" else ""}>All weeks</option></select></form>
 <button type="button" id="save">Save changes</button><span id="msg" role="status"></span>"""
     script = """<script>
@@ -230,7 +231,7 @@ document.getElementById('save').onclick=async()=>{
   catch(e){msg.textContent='Could not save. Your text is still here; check the connection or log in again in another tab.'}};
 addEventListener('beforeunload',e=>{if(changed.size)e.preventDefault()});})();
 </script>"""
-    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + _foot(staff, school) + script, subject=copy["subject_name"])
+    return document_billing.gate(_page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + _foot(staff, school) + script, subject=copy["subject_name"]), "lessons", copy, get_current_session_user(request), school_id)
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/lessons")
@@ -283,7 +284,7 @@ def record_of_work(school_id: int, copy_id: int, request: Request, saved: str = 
     toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
 <a href="/schemes/documents/{school_id}/{copy_id}/lessons">Lesson plans</a>
 <button type="submit" form="record">Save record</button>{'<b>Saved.</b>' if saved else ''}"""
-    return _page(school, "Record of work", toolbar, _PLAN_CSS + table + _foot(staff, school), landscape=True, subject=copy["subject_name"])
+    return document_billing.gate(_page(school, "Record of work", toolbar, _PLAN_CSS + table + _foot(staff, school), landscape=True, subject=copy["subject_name"]), "record", copy, get_current_session_user(request), school_id)
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/record")
@@ -340,7 +341,8 @@ def teacher_records(school_id: int, request: Request):
         f'<b>{esc(c["subject_name"])}</b><p>{esc(c["grade_name"])} {esc("" if c["stream"] == "ALL" else c["stream"])} · '
         f'{esc(c["term"])} {esc(c["year"])}</p><div style="display:flex;gap:8px;margin-top:8px">'
         f'<a style="{button}#047857" href="/schemes/documents/{school_id}/{c["id"]}/lessons">📘 Lesson plans</a>'
-        f'<a style="{button}#334155" href="/schemes/documents/{school_id}/{c["id"]}/record">🗒 Record of work</a></div></div>'
+        f'<a style="{button}#334155" href="/schemes/documents/{school_id}/{c["id"]}/record">🗒 Record of work</a>'
+        f'<a style="{button}#b45309" href="/schemes/documents/{school_id}/{c["id"]}/notes">📝 Notes</a></div></div>'
         for c in copies) or "<p>No schemes of work yet. Build one first, then come back here.</p>"
     return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Elimu Hub | Teacher Records</title></head>
@@ -348,3 +350,11 @@ def teacher_records(school_id: int, request: Request):
 <div style="max-width:560px;margin:0 auto">
 <p><a href="/staff/dashboard/{school_id}">← Dashboard</a> &nbsp; <a href="/schemes/my-schemes/{school_id}">My Schemes of Work</a></p>
 <h1 style="font-size:20px">Teacher Records</h1>{cards}</div></body></html>""")
+
+
+from lesson_notes_routes import router as _notes_router  # last: it uses the helpers above
+router.include_router(_notes_router)
+
+
+import document_billing  # last: it uses modules loaded above
+router.include_router(document_billing.router)
