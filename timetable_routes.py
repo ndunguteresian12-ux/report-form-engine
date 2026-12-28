@@ -228,7 +228,7 @@ def _widen_unique_constraint(cur, table_name, old_columns, new_columns):
         cur.execute(f"ALTER TABLE {table_name} ADD CONSTRAINT {table_name}_{'_'.join(new_columns)}_key UNIQUE ({', '.join(new_columns)});")
 
 
-def bootstrap_timetable_schema():
+def _bootstrap_timetable_tables():
     """Creates/upgrades every table this module owns. Purely additive —
     CREATE TABLE IF NOT EXISTS and ADD COLUMN IF NOT EXISTS throughout, so
     this is safe to run against a fresh install or one with years of live
@@ -795,6 +795,51 @@ def bootstrap_timetable_schema():
                 print(f"[timetable timetable_slots migration] Could not add unique constraint (may already exist): {e}")
 
 
+def _bootstrap_plan_safety():
+    """Every lesson belongs to a plan, and pages read the active plan only."""
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE OR REPLACE FUNCTION timetable_default_plan() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW.plan_id IS NULL THEN
+                        SELECT id INTO NEW.plan_id FROM timetable_plans
+                        WHERE school_id = NEW.school_id AND education_level = NEW.education_level AND is_active
+                        LIMIT 1;
+                    END IF;
+                    RETURN NEW;
+                END $$ LANGUAGE plpgsql;
+                DROP TRIGGER IF EXISTS timetable_slots_plan ON timetable_slots;
+                CREATE TRIGGER timetable_slots_plan BEFORE INSERT ON timetable_slots
+                    FOR EACH ROW EXECUTE FUNCTION timetable_default_plan();
+
+                -- Repair existing rows. Where a cell holds both an old plan-less lesson
+                -- and a planned one, the newest entry wins.
+                DELETE FROM timetable_slots a USING timetable_slots b, timetable_plans p
+                WHERE p.school_id = a.school_id AND p.education_level = a.education_level AND p.is_active
+                  AND b.school_id = a.school_id AND b.grade_name = a.grade_name AND b.education_level = a.education_level
+                  AND b.stream = a.stream AND b.day_of_week = a.day_of_week AND b.period_id = a.period_id
+                  AND a.id < b.id AND COALESCE(a.plan_id, p.id) = p.id AND COALESCE(b.plan_id, p.id) = p.id
+                  AND (a.plan_id IS NULL OR b.plan_id IS NULL);
+                UPDATE timetable_slots t SET plan_id = p.id FROM timetable_plans p
+                WHERE t.plan_id IS NULL AND p.school_id = t.school_id
+                  AND p.education_level = t.education_level AND p.is_active;
+
+                CREATE OR REPLACE VIEW active_timetable_slots AS
+                    SELECT t.* FROM timetable_slots t LEFT JOIN timetable_plans p ON p.id = t.plan_id
+                    WHERE t.plan_id IS NULL OR p.is_active;
+                CREATE OR REPLACE VIEW active_subject_assignments AS
+                    SELECT t.* FROM teacher_subject_assignments t LEFT JOIN timetable_plans p ON p.id = t.plan_id
+                    WHERE t.plan_id IS NULL OR p.is_active;
+            """)
+            conn.commit()
+
+
+def bootstrap_timetable_schema():
+    _bootstrap_timetable_tables()
+    _bootstrap_plan_safety()
+
+
 def resolve_plan_id(cur, school_id: int, education_level: str, plan_id_param: int = None) -> int:
     """The single source of truth for "which plan are we actually working
     on" across every plan-aware route. If plan_id_param is given (the
@@ -873,12 +918,11 @@ def get_periods_for_level(cur, school_id: int, education_level: str, plan_id: in
             ORDER BY period_order ASC;
         """, (school_id, education_level, plan_id))
         return cur.fetchall()  # correctly empty for a genuinely new plan with no periods yet — never falls back to another plan's data
-    # Only reached when no plan_id was given at all (a caller not yet
-    # updated to be plan-aware) — the old, plan-agnostic query.
+    # No plan given: use the active one.
     cur.execute("""
-        SELECT * FROM timetable_periods
-        WHERE school_id = %s AND education_level = %s
-        ORDER BY period_order ASC;
+        SELECT t.* FROM timetable_periods t LEFT JOIN timetable_plans p ON p.id = t.plan_id
+        WHERE t.school_id = %s AND t.education_level = %s AND (t.plan_id IS NULL OR p.is_active)
+        ORDER BY t.period_order ASC;
     """, (school_id, education_level))
     return cur.fetchall()
 
@@ -1540,10 +1584,14 @@ def validate_timetable_setup(cur, school_id: int, grade_name: str, education_lev
             errors.append(f"No subjects exist for {education_level}. This shouldn't normally happen — contact support if you see this.")
 
     cur.execute("""
-        SELECT learning_area_id, staff_user_id, lessons_per_week, requires_double, double_lessons_count FROM teacher_subject_assignments
+        SELECT COALESCE(learning_area_id, custom_subject_id + %s) AS learning_area_id, staff_user_id,
+               lessons_per_week, requires_double, double_lessons_count FROM active_subject_assignments
         WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s;
-    """, (school_id, grade_name, education_level, stream))
+    """, (CUSTOM_SUBJECT_ID_OFFSET, school_id, grade_name, education_level, stream))
     assignments = {r['learning_area_id']: r for r in cur.fetchall()}
+    cur.execute("SELECT id + %s AS id, name FROM timetable_custom_subjects WHERE school_id = %s AND education_level = %s;",
+                (CUSTOM_SUBJECT_ID_OFFSET, school_id, education_level))
+    subjects = list(subjects) + cur.fetchall()
 
     total_required_slots = 0
     sorted_teaching = sorted(teaching_periods, key=lambda p: p['period_order'])
@@ -1579,7 +1627,7 @@ def validate_timetable_setup(cur, school_id: int, grade_name: str, education_lev
     # to cover everything this class needs from them too.
     cur.execute("""
         SELECT staff_user_id, COUNT(*) AS booked_elsewhere
-        FROM timetable_slots
+        FROM active_timetable_slots
         WHERE school_id = %s AND staff_user_id IS NOT NULL
           AND NOT (grade_name = %s AND education_level = %s AND stream = %s)
         GROUP BY staff_user_id;
@@ -2374,7 +2422,7 @@ def _find_timetable_collisions(cur, school_id: int, education_level: str = None)
                ts.staff_user_id, u.full_name, u.email,
                ts.grade_name, ts.stream, ts.education_level, ts.elective_block_id,
                COALESCE(la.name, cs.name, ca.name) AS subject_name
-        FROM timetable_slots ts
+        FROM active_timetable_slots ts
         JOIN timetable_periods tp ON ts.period_id = tp.id
         LEFT JOIN users u ON ts.staff_user_id = u.id
         LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
@@ -3077,18 +3125,33 @@ async def save_teacher_availability(school_id: int, teacher_id: int, request: Re
     return RedirectResponse(url=f"/timetable/availability/{school_id}/{teacher_id}?education_level={urllib.parse.quote(education_level)}&plan_id={resolved_plan_id}", status_code=303)
 
 
+def _level_tabs(cur, school_id: int, path: str, chosen: str = None):
+    """Returns (level, tab links). Starts on the first level that has learners."""
+    levels = get_education_levels_for_school(cur, school_id)
+    if chosen not in levels:
+        cur.execute("SELECT DISTINCT c.education_level FROM students s JOIN classes c ON c.id = s.class_id "
+                    "WHERE s.school_id = %s;", (school_id,))
+        used = {r['education_level'] for r in cur.fetchall()}
+        chosen = next((l for l in levels if l in used), levels[0])
+    links = "".join(
+        f'<a href="{path}/{school_id}?education_level={l.replace(" ", "+")}" class="px-3 py-2 rounded-lg text-xs font-bold '
+        f'{"bg-indigo-700 text-white" if l == chosen else "bg-slate-100 text-slate-600"}">{l}</a>' for l in levels)
+    return chosen, f'<nav aria-label="Education level" class="flex flex-wrap gap-2 mb-4">{links}</nav>'
+
+
 @router.get("/timetable/subject-availability/{school_id}", response_class=HTMLResponse)
-def subject_availability_picker(school_id: int, request: Request):
+def subject_availability_picker(school_id: int, request: Request, education_level: str = None):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT id, name, education_level FROM learning_areas ORDER BY education_level ASC, name ASC;")
+            level, tabs = _level_tabs(cur, school_id, "/timetable/subject-availability", education_level)
+            cur.execute("SELECT id, name, education_level FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (level,))
             subjects = cur.fetchall()
 
-            cur.execute("SELECT id, name, education_level FROM timetable_custom_subjects WHERE school_id = %s ORDER BY education_level ASC, name ASC;", (school_id,))
+            cur.execute("SELECT id, name, education_level FROM timetable_custom_subjects WHERE school_id = %s AND education_level = %s ORDER BY name ASC;", (school_id, level))
             custom_subjects = cur.fetchall()
 
     rows_html = "".join(f"""
@@ -3113,6 +3176,7 @@ def subject_availability_picker(school_id: int, request: Request):
         <div class="max-w-xl mx-auto bg-white p-6 rounded-2xl border shadow-xs">
             <h2 class="text-lg font-black text-slate-800">📚 Subject Time Off</h2>
             <p class="text-xs text-slate-400 mb-4">Pick a subject to mark days/periods it can't (or preferably shouldn't) be scheduled in — e.g. no Math last period, PE unavailable when the field is in use.</p>
+            {tabs}
             <div>{rows_html or "<p class='text-slate-400 text-xs italic p-4'>No subjects configured yet.</p>"}</div>
             {f'''<p class="text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-4 pb-1 px-1">Custom Subjects</p><div>{custom_rows_html}</div>''' if custom_subjects else ""}
             <div class="pt-4">
@@ -3296,13 +3360,14 @@ async def save_subject_availability(school_id: int, learning_area_id: int, reque
 
 
 @router.get("/timetable/sync-rules/{school_id}", response_class=HTMLResponse)
-def subject_sync_rules_view(school_id: int, request: Request):
+def subject_sync_rules_view(school_id: int, request: Request, education_level: str = None):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            level, tabs = _level_tabs(cur, school_id, "/timetable/sync-rules", education_level)
             days = get_school_days(cur, school_id)
             conn.commit()
 
@@ -3311,7 +3376,7 @@ def subject_sync_rules_view(school_id: int, request: Request):
                 for lvl in get_education_levels_for_school(cur, school_id)
             }
 
-            cur.execute("SELECT id, name, education_level FROM learning_areas ORDER BY education_level ASC, name ASC;")
+            cur.execute("SELECT id, name, education_level FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (level,))
             subjects = cur.fetchall()
 
             cur.execute("""
@@ -3362,6 +3427,7 @@ def subject_sync_rules_view(school_id: int, request: Request):
         <div class="max-w-3xl mx-auto bg-white p-6 rounded-2xl border shadow-xs">
             <h2 class="text-lg font-black text-slate-800">🔗 Same-Time Subject Rules</h2>
             <p class="text-xs text-slate-400 mb-4">Lock a subject to one fixed day and period, school-wide — every class/stream that takes it will be scheduled at that exact slot (e.g. a schoolwide Games period or assembly). Choose "— No rule —" to let it schedule normally again.</p>
+            {tabs}
             <div class="overflow-x-auto">
                 <table class="w-full text-left border-collapse">
                     <tbody>{rows_html or "<tr><td class='p-6 text-center text-slate-400 italic text-xs'>No subjects configured yet.</td></tr>"}</tbody>
@@ -3394,17 +3460,23 @@ def save_subject_sync_rule(school_id: int, learning_area_id: int, request: Reque
                 """, (school_id, learning_area_id, day_of_week, int(period_id)))
             conn.commit()
 
-    return RedirectResponse(url=f"/timetable/sync-rules/{school_id}", status_code=303)
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT education_level FROM learning_areas WHERE id = %s;", (learning_area_id,))
+            row = cur.fetchone()
+    query = f"?education_level={row[0].replace(' ', '+')}" if row else ""
+    return RedirectResponse(url=f"/timetable/sync-rules/{school_id}{query}", status_code=303)
 
 
 @router.get("/timetable/class-links/{school_id}", response_class=HTMLResponse)
-def class_link_rules_view(school_id: int, request: Request):
+def class_link_rules_view(school_id: int, request: Request, education_level: str = None):
     auth_error = require_school_session(request, school_id)
     if auth_error:
         return auth_error
 
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            level, tabs = _level_tabs(cur, school_id, "/timetable/class-links", education_level)
             # Every class currently in the school, for the two class pickers.
             cur.execute("""
                 SELECT DISTINCT c.grade_name, c.education_level, s.stream
@@ -3413,15 +3485,15 @@ def class_link_rules_view(school_id: int, request: Request):
                 WHERE s.school_id = %s AND (s.status IS NULL OR s.status != 'GRADUATED')
                 ORDER BY c.grade_name ASC, s.stream ASC;
             """, (school_id,))
-            classes = cur.fetchall()
+            classes = [c for c in cur.fetchall() if c['education_level'] == level]
 
             # Every subject — regular and custom, combined in one encoded
             # list exactly like the Teaching Assignments picker does
             # (custom subject ids offset by CUSTOM_SUBJECT_ID_OFFSET so
             # both kinds share one dropdown/value space).
-            cur.execute("SELECT id, name, education_level FROM learning_areas ORDER BY education_level ASC, name ASC;")
+            cur.execute("SELECT id, name, education_level FROM learning_areas WHERE education_level = %s ORDER BY name ASC;", (level,))
             subjects = [{'choice_id': r['id'], 'name': r['name'], 'education_level': r['education_level']} for r in cur.fetchall()]
-            cur.execute("SELECT id, name, education_level FROM timetable_custom_subjects WHERE school_id = %s ORDER BY education_level ASC, name ASC;", (school_id,))
+            cur.execute("SELECT id, name, education_level FROM timetable_custom_subjects WHERE school_id = %s AND education_level = %s ORDER BY name ASC;", (school_id, level))
             subjects += [{'choice_id': r['id'] + CUSTOM_SUBJECT_ID_OFFSET, 'name': r['name'] + ' (custom)', 'education_level': r['education_level']} for r in cur.fetchall()]
 
             cur.execute("""
@@ -3476,7 +3548,8 @@ def class_link_rules_view(school_id: int, request: Request):
                 <p class="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 mb-4">
                     ⚠️ After adding or changing a link, run <b>Test &amp; Generate</b> (or <b>Sync Teacher Names</b>, if only the teacher changed) on <b>both</b> linked classes. Whichever class is generated first sets the time; the other one then matches it. If you only regenerate one of the two afterward, they can drift apart again until you regenerate the other too.
                 </p>
-                <form action="/api/v1/timetable/class-links/save/{school_id}" method="post" class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end bg-slate-50 border border-slate-200 rounded-xl p-3">
+                {tabs}
+            <form action="/api/v1/timetable/class-links/save/{school_id}" method="post" class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end bg-slate-50 border border-slate-200 rounded-xl p-3">
                     <div>
                         <label class="text-[11px] font-semibold text-slate-500 block mb-1">Subject</label>
                         <select name="subject_choice" required class="w-full border border-slate-200 bg-white p-2 rounded-lg text-xs">{subject_options}</select>
@@ -3538,7 +3611,7 @@ def save_class_link_rule(school_id: int, request: Request, subject_choice: int =
             """, (school_id, learning_area_id, custom_subject_id, a_grade, a_level, a_stream, b_grade, b_level, b_stream))
             conn.commit()
 
-    return RedirectResponse(url=f"/timetable/class-links/{school_id}", status_code=303)
+    return RedirectResponse(url=f"/timetable/class-links/{school_id}?education_level={a_level.replace(' ', '+')}", status_code=303)
 
 
 @router.post("/api/v1/timetable/class-links/delete/{school_id}/{rule_id}")
@@ -3752,7 +3825,7 @@ def timetable_generation_diagnostic(school_id: int, request: Request, grade_name
 
             cur.execute("""
                 SELECT ts.day_of_week, ts.period_id, ts.plan_id, COALESCE(la.name, cs.name) AS subject_name, u.full_name AS teacher_name
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN users u ON ts.staff_user_id = u.id
@@ -3871,7 +3944,7 @@ def timetable_grade_view(school_id: int, request: Request, grade_name: str, educ
                 SELECT ts.day_of_week, ts.period_id, ts.learning_area_id, ts.custom_subject_id, ts.co_curricular_activity_id,
                        la.name AS academic_name, cs.name AS custom_name, ca.name AS activity_name,
                        u.full_name, u.email
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -4167,7 +4240,7 @@ def test_and_generate_whole_level(school_id: int, request: Request, education_le
                     # duplicates from an old, no-longer-relevant pass.
                     for sec in sections:
                         cur.execute(
-                            "DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND is_preplaced = TRUE;",
+                            "DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND is_preplaced = TRUE AND (plan_id IS NULL OR plan_id IN (SELECT id FROM timetable_plans WHERE is_active));",
                             (school_id, sec['grade_name'], education_level, sec['stream'])
                         )
                     for (g, s), placements in preplaced.items():
@@ -4421,7 +4494,7 @@ def _preplace_shared_teacher_doubles(cur, school_id: int, education_level: str, 
     """
     cur.execute("""
         SELECT grade_name, stream, learning_area_id, custom_subject_id, staff_user_id, double_lessons_count
-        FROM teacher_subject_assignments
+        FROM active_subject_assignments
         WHERE school_id = %s AND education_level = %s AND double_lessons_count > 0 AND staff_user_id IS NOT NULL;
     """, (school_id, education_level))
     rows = cur.fetchall()
@@ -4557,7 +4630,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
             subjects = subjects + custom_subjects
 
             cur.execute("""
-                SELECT learning_area_id, staff_user_id, lessons_per_week, requires_double, double_lessons_count FROM teacher_subject_assignments
+                SELECT learning_area_id, staff_user_id, lessons_per_week, requires_double, double_lessons_count FROM active_subject_assignments
                 WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND learning_area_id IS NOT NULL;
             """, (school_id, grade_name, education_level, stream))
             assignment_rows = cur.fetchall()
@@ -4571,7 +4644,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
             double_count_for_subject = {r['learning_area_id']: (r['double_lessons_count'] or 0) for r in assignment_rows}
 
             cur.execute("""
-                SELECT custom_subject_id, staff_user_id, lessons_per_week, requires_double, double_lessons_count FROM teacher_subject_assignments
+                SELECT custom_subject_id, staff_user_id, lessons_per_week, requires_double, double_lessons_count FROM active_subject_assignments
                 WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND custom_subject_id IS NOT NULL;
             """, (school_id, grade_name, education_level, stream))
             for r in cur.fetchall():
@@ -4689,7 +4762,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
 
             cur.execute("""
                 SELECT ts.day_of_week, ts.staff_user_id, tp.start_time, tp.end_time
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 JOIN timetable_periods tp ON ts.period_id = tp.id
                 WHERE ts.school_id = %s AND ts.staff_user_id IS NOT NULL
                   AND NOT (ts.grade_name = %s AND ts.education_level = %s AND ts.stream = %s);
@@ -4733,7 +4806,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
             # scratch. A single-class "Generate for this class only" run
             # never has any such rows to begin with, so this preserves
             # the exact same delete-everything behavior it always had.
-            cur.execute("DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND is_preplaced IS NOT TRUE;", (school_id, grade_name, education_level, stream))
+            cur.execute("DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND is_preplaced IS NOT TRUE AND (plan_id IS NULL OR plan_id IN (SELECT id FROM timetable_plans WHERE is_active));", (school_id, grade_name, education_level, stream))
 
             # How many lessons each subject still needs this week — defaults
             # to 1 for any subject without an explicit assignment configured.
@@ -4768,7 +4841,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
             # this query simply returns nothing and changes nothing.
             cur.execute("""
                 SELECT day_of_week, period_id, learning_area_id, custom_subject_id, staff_user_id
-                FROM timetable_slots
+                FROM active_timetable_slots
                 WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND is_preplaced = TRUE;
             """, (school_id, grade_name, education_level, stream))
             for r in cur.fetchall():
@@ -4862,7 +4935,7 @@ def generate_draft_timetable(school_id: int, request: Request, grade_name: str =
                 }
 
                 cur.execute("""
-                    SELECT day_of_week, period_id FROM timetable_slots
+                    SELECT day_of_week, period_id FROM active_timetable_slots
                     WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s
                       AND (learning_area_id = %s OR custom_subject_id = %s)
                     ORDER BY day_of_week, period_id;
@@ -5472,7 +5545,7 @@ def create_blank_timetable(school_id: int, request: Request, grade_name: str = F
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s;",
+                "DELETE FROM timetable_slots WHERE school_id = %s AND grade_name = %s AND education_level = %s AND stream = %s AND (plan_id IS NULL OR plan_id IN (SELECT id FROM timetable_plans WHERE is_active));",
                 (school_id, grade_name, education_level, stream)
             )
             conn.commit()
@@ -5567,7 +5640,7 @@ def update_timetable_slot(
                 this_end = _parse_time_to_minutes_shared(this_period_row['end_time']) if this_period_row else None
 
                 cur.execute("""
-                    SELECT ts.grade_name, ts.stream, tp.start_time, tp.end_time FROM timetable_slots ts
+                    SELECT ts.grade_name, ts.stream, tp.start_time, tp.end_time FROM active_timetable_slots ts
                     JOIN timetable_periods tp ON ts.period_id = tp.id
                     WHERE ts.school_id = %s AND ts.day_of_week = %s
                       AND ts.staff_user_id = %s
@@ -5619,7 +5692,7 @@ def update_timetable_slot(
 
                     cur.execute("""
                         SELECT day_of_week, period_id, learning_area_id, la.name AS subject_name
-                        FROM timetable_slots ts
+                        FROM active_timetable_slots ts
                         JOIN learning_areas la ON ts.learning_area_id = la.id
                         WHERE ts.school_id = %s AND ts.grade_name = %s AND ts.education_level = %s AND ts.stream = %s
                           AND ts.learning_area_id = ANY(%s)
@@ -5857,7 +5930,7 @@ def timetable_subject_perspective(school_id: int, request: Request, education_le
             if learning_area_id:
                 cur.execute("""
                     SELECT ts.grade_name, ts.stream, ts.day_of_week, ts.period_id, u.full_name AS teacher_name
-                    FROM timetable_slots ts
+                    FROM active_timetable_slots ts
                     LEFT JOIN users u ON ts.staff_user_id = u.id
                     WHERE ts.school_id = %s AND ts.education_level = %s AND ts.learning_area_id = %s;
                 """, (school_id, education_level, learning_area_id))
@@ -5938,7 +6011,7 @@ def print_timetable(school_id: int, request: Request, grade_name: str, education
             cur.execute("""
                 SELECT ts.day_of_week, ts.period_id,
                        COALESCE(la.name, cs.name, ca.name) AS subject_name, u.full_name, u.email
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -6060,7 +6133,7 @@ def print_all_level_timetables(school_id: int, request: Request, education_level
                 cur.execute("""
                     SELECT ts.day_of_week, ts.period_id,
                            COALESCE(la.name, cs.name, ca.name) AS subject_name, u.full_name, u.email
-                    FROM timetable_slots ts
+                    FROM active_timetable_slots ts
                     LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                     LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                     LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -6088,7 +6161,7 @@ def print_all_level_timetables(school_id: int, request: Request, education_level
                 cur.execute("""
                     SELECT ts.day_of_week, ts.period_id, ts.grade_name, ts.stream, ts.education_level,
                            COALESCE(la.name, cs.name, ca.name) AS subject_name
-                    FROM timetable_slots ts
+                    FROM active_timetable_slots ts
                     LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                     LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                     LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -6204,7 +6277,7 @@ def print_teacher_timetable(school_id: int, teacher_id: int, request: Request):
             cur.execute("""
                 SELECT ts.day_of_week, ts.period_id, ts.grade_name, ts.stream, ts.education_level,
                        COALESCE(la.name, cs.name, ca.name) AS subject_name
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -6315,7 +6388,7 @@ def timetable_master_view(school_id: int, request: Request):
             cur.execute("""
                 SELECT ts.grade_name, ts.education_level, ts.stream, ts.day_of_week, ts.period_id,
                        COALESCE(la.name, cs.name, ca.name) AS subject_name, u.full_name AS teacher_name
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
@@ -6456,7 +6529,7 @@ def timetable_master_print(school_id: int, request: Request):
             cur.execute("""
                 SELECT ts.grade_name, ts.education_level, ts.stream, ts.day_of_week, ts.period_id,
                        COALESCE(la.name, cs.name, ca.name) AS subject_name
-                FROM timetable_slots ts
+                FROM active_timetable_slots ts
                 LEFT JOIN learning_areas la ON ts.learning_area_id = la.id
                 LEFT JOIN timetable_custom_subjects cs ON ts.custom_subject_id = cs.id
                 LEFT JOIN co_curricular_activities ca ON ts.co_curricular_activity_id = ca.id
