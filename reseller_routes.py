@@ -29,6 +29,7 @@ def _ensure(cur):
         CREATE TABLE IF NOT EXISTS reseller_settings (id INTEGER PRIMARY KEY, amount NUMERIC(10,2) NOT NULL);
         ALTER TABLE resellers ADD COLUMN IF NOT EXISTS user_id INTEGER UNIQUE;
         ALTER TABLE resellers ADD COLUMN IF NOT EXISTS code TEXT UNIQUE;
+        ALTER TABLE resellers ALTER COLUMN phone DROP NOT NULL;
         UPDATE resellers SET code = 'EH' || upper(substr(md5(token), 1, 6)) WHERE code IS NULL;
     """)
 
@@ -72,11 +73,11 @@ def admin_page(request: Request, msg: str = ""):
             _ensure(cur)
             cur.execute("SELECT amount FROM reseller_settings WHERE id = 1;")
             rate = float((cur.fetchone() or {}).get("amount") or 0)
-            cur.execute("SELECT * FROM resellers ORDER BY name;")
+            cur.execute("SELECT r.*, COALESCE(u.phone_number, r.phone, u.email) AS phone FROM resellers r LEFT JOIN users u ON u.id = r.user_id ORDER BY r.name;")
             agents = cur.fetchall()
             cur.execute("SELECT id, name FROM schools WHERE id NOT IN (SELECT school_id FROM reseller_schools) ORDER BY name;")
             free = cur.fetchall()
-            cur.execute("SELECT s.*, r.name, r.phone, " + _SUBSCRIBED + " AS subscribed FROM reseller_schools s JOIN resellers r ON r.id = s.reseller_id "
+            cur.execute("SELECT s.*, r.name, COALESCE(u.phone_number, r.phone, u.email) AS phone, " + _SUBSCRIBED + " AS subscribed FROM reseller_schools s JOIN resellers r ON r.id = s.reseller_id LEFT JOIN users u ON u.id = r.user_id "
                         "ORDER BY s.paid_at IS NOT NULL, s.linked_at DESC;")
             links = cur.fetchall()
         conn.commit()
@@ -87,12 +88,12 @@ def admin_page(request: Request, msg: str = ""):
                         f'<form method="post" action="{HOME}/unlink"><input type="hidden" name="school_id" value="{x["school_id"]}"><button>Remove</button></form>')
     body = f"""<p><b>{esc(msg)}</b></p>
 <section><form method="post" action="{HOME}/rate">Commission per school (KES) <input name="amount" type="number" min="0" value="{rate:.0f}" required><button>Save</button></form></section>
-<section><h3>Add an agent</h3><form method="post" action="{HOME}/agent"><input name="name" placeholder="Full name" required maxlength="80">
+<section><h3>Add an outside agent (teachers and admins join by themselves)</h3><form method="post" action="{HOME}/agent"><input name="name" placeholder="Full name" required maxlength="80">
 <input name="phone" placeholder="M-Pesa phone" required pattern="(0|\\+?254)[0-9]{{9}}"><select name="kind">{''.join(f'<option>{k}</option>' for k in KINDS)}</select><button>Add</button></form>
 {_table(("Name", "Phone", "Type", "Private link"), [(esc(a['name']), esc(a['phone']), esc(a['kind']) + '<br><b>' + esc(a['code']) + '</b>', f'<a href="/reseller/{a["token"]}">Open and share</a>') for a in agents])}</section>
 <section><h3>Link a school to its agent</h3><form method="post" action="{HOME}/link"><select name="school_id" required>{options(free)}</select>
 <select name="reseller_id" required>{options(agents)}</select><button>Link</button></form></section>
-<section><h3>Commissions</h3>{_table(("School", "Agent", "KES", "Payment"), [(esc(x['school_name']) + ('<br>✅ Subscription paid' if x['subscribed'] else '<br>⏳ No subscription payment yet'), esc(x['name']) + '<br>' + esc(x['phone']), f"{x['amount'] or rate:,.0f}", status(x)) for x in links])}</section>"""
+<section><h3>Referral payments (pending first)</h3>{_table(("School", "Agent", "KES", "Payment"), [(esc(x['school_name']) + ('<br>✅ Subscription paid' if x['subscribed'] else '<br>⏳ No subscription payment yet'), esc(x['name']) + '<br>' + esc(x['phone']), f"{x['amount'] or rate:,.0f}", status(x)) for x in links])}</section>"""
     return _page("Reseller Programme", body)
 
 
@@ -160,7 +161,7 @@ def apply_referral(school_id, school_name, code, admin_email, admin_phone):
                 cur.execute("""INSERT INTO reseller_schools (school_id, reseller_id, school_name, amount)
                     SELECT %s, r.id, %s, COALESCE((SELECT amount FROM reseller_settings WHERE id = 1), 0)
                     FROM resellers r LEFT JOIN users u ON u.id = r.user_id
-                    WHERE r.code = %s AND r.phone <> %s AND lower(COALESCE(u.email, '')) <> lower(%s)
+                    WHERE r.code = %s AND COALESCE(u.phone_number, r.phone, '') <> %s AND lower(COALESCE(u.email, '')) <> lower(%s)
                     ON CONFLICT (school_id) DO NOTHING;""", (school_id, school_name, code, admin_phone, admin_email))
             conn.commit()
     except Exception:
@@ -169,7 +170,14 @@ def apply_referral(school_id, school_name, code, admin_email, admin_phone):
 
 def _portal_user(request):
     user = get_current_session_user(request)
-    return user if user and user.get("role") in ("staff", "admin") else None
+    if not user or user.get("role") not in ("staff", "admin"):
+        return None
+    # The session only carries id, role and school: read the rest from the account.
+    with get_db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT full_name, email, phone_number FROM users WHERE id = %s;", (user["id"],))
+            details = cur.fetchone() or {}
+    return {**user, **details}
 
 
 @router.get("/refer")
@@ -191,17 +199,27 @@ def refer_page(request: Request, msg: str = ""):
     reward = f"KES {rate:,.0f}" if rate else "a cash reward"
     pitch = f"""<section style="background:#064e3b;color:#fff"><h2>Know a school that still struggles with report forms? Get paid to help it.</h2>
 <p style="font-size:16px">Invite a school to Elimu Hub and earn <b style="color:#fcd34d">{reward} for every school</b> that starts and pays its first subscription. There is no limit on the number of schools.</p>
+<p style="background:#fcd34d;color:#111;padding:10px;border-radius:8px"><b>No code, no reward.</b> The school must enter your code while creating its account.</p>
 <p>1. Share your code. &nbsp; 2. The school registers with it. &nbsp; 3. When they pay, you get paid by M-Pesa.</p></section>"""
     note = f"<p><b>{esc(msg)}</b></p>"
-    terms = ("<p><small>Terms: one reward per school, paid once, only after its first subscription payment is received. "
-             "The code must be entered at registration. You cannot refer a school you register as admin. "
-             "Get your head teacher's approval where school policy requires it.</small></p>")
+    terms = ("<h3>Terms and conditions</h3><p><small>Offered by COREDESK TECHNOLOGIES, trading as Elimu Hub.</small></p><ol>"
+             "<li><b>Code required.</b> A referral counts only if your code is entered when the school creates its account. It cannot be added or claimed later, whatever help you gave.</li>"
+             "<li><b>When you earn.</b> Only after Elimu Hub receives the school’s first subscription payment in cleared funds. Registrations, demos and free trials earn nothing.</li>"
+             "<li><b>One reward per school.</b> It is paid once. Renewals earn nothing. If a school already uses or has used Elimu Hub, or registers more than once, no reward is due.</li>"
+             "<li><b>Amount.</b> Elimu Hub sets the amount and may change it for later registrations. Points measure progress only and cannot be exchanged for cash.</li>"
+             "<li><b>Not allowed.</b> Referring a school you register or administer as your own account, fake or duplicate accounts, false promises about the service, or spam.</li>"
+             "<li><b>Review.</b> Elimu Hub may verify any referral, and may hold, refuse or recover a reward for a breach of these terms, or where the payment is reversed or refunded.</li>"
+             "<li><b>Payment.</b> By M-Pesa to your own number, within 30 days of approval, less any tax required by law.</li>"
+             "<li><b>Your responsibility.</b> Get any approval your employer requires. You are not an employee or agent of Elimu Hub and cannot make commitments for it. Your costs are your own.</li>"
+             "<li><b>Changes.</b> Elimu Hub may change or end the programme at any time. Rewards already earned under these terms remain payable.</li>"
+             "<li><b>Disputes.</b> Raise them in writing within 30 days of the school’s first payment. Kenyan law applies.</li>"
+             "</ol>")
     if not me:
         return _page("Refer a School & Earn", pitch + note + f"""<section><form method="post" action="/refer">
-<label>Your M-Pesa number<br><input name="phone" required pattern="(0|\\+?254)[0-9]{{9}}" value="{esc(user.get('phone_number'))}"></label><br>
-<label><input type="checkbox" required> I agree to the terms below</label><br><button>Get my referral code</button></form>{terms}</section>""")
+<label><input type="checkbox" required> I have read and accept the terms and conditions below</label><br>
+<button style="font-size:16px;padding:12px 20px">Generate my referral code</button></form>{terms}</section>""")
     link = f"{str(request.base_url).replace('http://', 'https://')}register?ref={me['code']}"
-    text = f"Manage marks, report forms, fees and schemes of work with Elimu Hub. Register your school here: {link} (referral code {me['code']})"
+    text = f"Manage marks, report forms, fees and schemes of work with Elimu Hub. Register your school here: {link} Important: enter referral code {me['code']} while creating the account."
 
     def view(r):
         amount = float(r["amount"] or rate)
@@ -219,19 +237,20 @@ def refer_page(request: Request, msg: str = ""):
 
 
 @router.post("/refer")
-def join(request: Request, phone: str = Form(...)):
+def join(request: Request):
     user = _portal_user(request)
     if not user:
         return RedirectResponse("/", status_code=303)
-    token = secrets.token_urlsafe(24)
+    phone = (user.get("phone_number") or "").strip() or None
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             _ensure(cur)
+            # A number already on another account is left out here; payments read it from the account.
             cur.execute("""INSERT INTO resellers (name, phone, kind, token, user_id, code)
-                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING;""",
-                        ((user.get("full_name") or user.get("email") or "Member")[:80], phone.strip()[:13],
-                         "School admin" if user["role"] == "admin" else "ICT teacher", token, user["id"],
+                VALUES (%s, CASE WHEN EXISTS (SELECT 1 FROM resellers WHERE phone = %s) THEN NULL ELSE %s END, %s, %s, %s, %s)
+                ON CONFLICT (user_id) DO NOTHING;""",
+                        ((user.get("full_name") or user.get("email") or "Member")[:80], phone, phone,
+                         "School admin" if user["role"] == "admin" else "ICT teacher", secrets.token_urlsafe(24), user["id"],
                          "EH" + secrets.token_hex(3).upper()))
-            added = cur.rowcount
         conn.commit()
-    return RedirectResponse("/refer" if added else "/refer?msg=That+number+is+already+registered.+Contact+support.", status_code=303)
+    return RedirectResponse("/refer", status_code=303)
