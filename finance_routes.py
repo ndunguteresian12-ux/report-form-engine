@@ -226,6 +226,45 @@ def bootstrap_finance_schema():
             """)
             conn.commit()
 
+            cur.execute(FINANCE_HISTORY_SQL)
+            conn.commit()
+
+
+FINANCE_HISTORY_SQL = """
+    SELECT pg_advisory_xact_lock(hashtext('finance_history'));
+
+    CREATE TABLE IF NOT EXISTS finance_record_history (
+        id BIGSERIAL PRIMARY KEY,
+        table_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        school_id INTEGER,          -- no foreign key: history must outlive the record
+        row_data JSONB NOT NULL,    -- the record as it was BEFORE the change
+        changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE OR REPLACE FUNCTION keep_finance_history() RETURNS trigger AS $$
+    BEGIN
+        IF TG_OP = 'DELETE' OR to_jsonb(OLD) IS DISTINCT FROM to_jsonb(NEW) THEN
+            INSERT INTO finance_record_history (table_name, action, school_id, row_data)
+            VALUES (TG_TABLE_NAME, TG_OP, OLD.school_id, to_jsonb(OLD));
+        END IF;
+        RETURN NULL;
+    END $$ LANGUAGE plpgsql;
+
+    DROP TRIGGER IF EXISTS finance_history ON fee_payments;
+    CREATE TRIGGER finance_history AFTER DELETE ON fee_payments
+        FOR EACH ROW EXECUTE FUNCTION keep_finance_history();
+    DROP TRIGGER IF EXISTS finance_history ON expenditures;
+    CREATE TRIGGER finance_history AFTER DELETE OR UPDATE ON expenditures
+        FOR EACH ROW EXECUTE FUNCTION keep_finance_history();
+    DROP TRIGGER IF EXISTS finance_history ON fee_structures;
+    CREATE TRIGGER finance_history AFTER DELETE OR UPDATE ON fee_structures
+        FOR EACH ROW EXECUTE FUNCTION keep_finance_history();
+    DROP TRIGGER IF EXISTS finance_history ON fee_opening_balances;
+    CREATE TRIGGER finance_history AFTER DELETE OR UPDATE ON fee_opening_balances
+        FOR EACH ROW EXECUTE FUNCTION keep_finance_history();
+"""
+
 
 def _next_term_year(term: str, year: int):
     """Standard Kenyan school-calendar progression: Term 1 -> Term 2 ->
@@ -425,7 +464,7 @@ def fee_categories_view(school_id: int, request: Request):
                     </label>
                 </form>
                 {"" if c['is_default'] else f'''
-                <form action="/api/v1/finance/categories/delete/{school_id}/{c['id']}" method="post" onsubmit="return confirm('Delete the \\'{esc(c['name'])}\\' fee category? Any fee amounts or payments already recorded under it will remain, but you will not be able to set new amounts for it.');">
+                <form action="/api/v1/finance/categories/delete/{school_id}/{c['id']}" method="post" onsubmit="return confirm('Delete the \\'{esc(c['name'])}\\' fee category? Only a category with no amounts, balances or payments can be deleted.');">
                     <button type="submit" class="text-rose-600 hover:text-rose-800 text-xs font-bold">Delete</button>
                 </form>
                 '''}
@@ -515,6 +554,13 @@ def delete_fee_category(school_id: int, category_id: int, request: Request):
         with conn.cursor() as cur:
             # The default "School Fees" category can never be deleted —
             # every school must always have at least one fee category.
+            cur.execute("""
+                SELECT EXISTS (SELECT 1 FROM fee_payments WHERE fee_category_id = %s AND school_id = %s)
+                    OR EXISTS (SELECT 1 FROM fee_structures WHERE fee_category_id = %s AND school_id = %s)
+                    OR EXISTS (SELECT 1 FROM fee_opening_balances WHERE fee_category_id = %s AND school_id = %s);
+            """, (category_id, school_id) * 3)
+            if cur.fetchone()[0]:
+                raise HTTPException(status_code=400, detail="This category already has fee amounts, balances or payments, so it cannot be deleted.")
             cur.execute("DELETE FROM fee_categories WHERE id = %s AND school_id = %s AND is_default = FALSE;", (category_id, school_id))
             conn.commit()
 
@@ -527,7 +573,7 @@ def delete_fee_category(school_id: int, category_id: int, request: Request):
 
 @router.get("/finance/dashboard/{school_id}", response_class=HTMLResponse)
 def finance_dashboard(school_id: int, request: Request, term: str = None, year: int = None):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     if not FINANCE_MODULE_ENABLED:
@@ -1246,7 +1292,7 @@ async def save_fee_structure(school_id: int, request: Request):
 
 @router.get("/finance/class/{school_id}", response_class=HTMLResponse)
 def finance_class_list(school_id: int, request: Request, grade_name: str, education_level: str, stream: str, category_id: int = None, term: str = None, year: int = None):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     if not FINANCE_MODULE_ENABLED:
@@ -1348,7 +1394,7 @@ def class_statement_print(school_id: int, request: Request, grade_name: str, edu
     lists every student's fee, brought-forward balance, paid, and balance,
     formatted for handing out or filing rather than for on-screen browsing.
     Purely read-only."""
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     if not FINANCE_MODULE_ENABLED:
@@ -1472,7 +1518,7 @@ def class_statement_print(school_id: int, request: Request, grade_name: str, edu
 
 @router.get("/finance/student/{school_id}/{student_id}", response_class=HTMLResponse)
 def student_fee_statement(school_id: int, student_id: int, request: Request, term: str = None, year: int = None, saved: str = None):
-    auth_error = require_school_session(request, school_id)
+    auth_error = require_admin_session(request, school_id)
     if auth_error:
         return auth_error
     if not FINANCE_MODULE_ENABLED:
@@ -1713,6 +1759,9 @@ def add_fee_payment(
                 cur, school_id, student_id, student_row['grade_name'], student_row['is_graduated'], term, year)
 
             category_id = fee_category_id or _ensure_default_category(cur, school_id)
+            cur.execute("SELECT 1 FROM fee_categories WHERE id = %s AND school_id = %s;", (category_id, school_id))
+            if not cur.fetchone():
+                raise HTTPException(status_code=400, detail="Invalid fee category.")
             recorded_by = request.cookies.get("session_user_id")
 
             cur.execute("""
@@ -1855,6 +1904,9 @@ def view_receipt(school_id: int, payment_id: int, request: Request):
             payment = cur.fetchone()
             if not payment:
                 raise HTTPException(status_code=404, detail="Receipt not found.")
+            viewer = get_current_session_user(request)
+            if viewer['role'] == 'staff' and payment['recorded_by_user_id'] != viewer['id']:
+                raise HTTPException(status_code=403, detail="You can only open receipts you issued.")
 
             # Show (and, for old receipts, price) this payment at the grade
             # the learner was in when the payment's term was current — the
