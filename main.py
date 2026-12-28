@@ -2412,6 +2412,8 @@ def public_registration_portal():
                     </label>
                 </div>
 
+                <label class="block font-bold text-white">Referral code (optional)<input type="text" name="referral_code" id="referral_code" maxlength="12" class="w-full p-2.5 border-2 border-white/50 rounded-lg mt-1 bg-transparent text-white"></label>
+                <script>document.getElementById('referral_code').value=new URLSearchParams(location.search).get('ref')||''</script>
                 <div class="flex items-center justify-between pt-2">
                     <a href="/login" class="text-slate-200 font-bold hover:text-white hover:underline">Already have an institution? Log in</a>
                     <button type="submit" class="bg-emerald-700 text-white px-6 py-3 rounded-lg font-black tracking-wide hover:bg-emerald-800 transition shadow-md">Create Account & Boot Engine</button>
@@ -2433,6 +2435,7 @@ async def register_new_tenant_pipeline(
     admin_phone_number: str = Form(...),
     school_type: str = Form("comprehensive"),
     school_ownership: str = Form(""),
+    referral_code: str = Form(""),
     accept_terms: str = Form(None),
     logo_file: UploadFile = File(None)
 ):
@@ -2549,6 +2552,8 @@ async def register_new_tenant_pipeline(
             """, (new_school_id, verification_code, expires_at))
 
             conn.commit()
+            from reseller_routes import apply_referral
+            apply_referral(new_school_id, school_name, referral_code, admin_email, admin_phone_number)
 
     email_sent = send_email(
         admin_email,
@@ -3119,6 +3124,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                 <a href="/admin/class-rosters/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📋 Class Rosters</a>
                 <a href="/admin/graduated-students/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🎓 Graduated Students</a>
                 <a href="/admin/grading-system/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📊 Grading System</a>
+                <a href="/refer" class="bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold px-3 py-2 rounded-xl transition">🎁 Refer a School &amp; Earn</a>
                 <a href="/schemes/manage/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📘 Schemes of Work</a>
                 <a href="/staff/profile/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">👤 My Profile</a>
                 <a href="/logout" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">Log Out</a>
@@ -3846,6 +3852,7 @@ def superadmin_dashboard(request: Request, backup_started: str = None, backup_er
                 <a href="/superadmin/sms-test" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📨 SMS Test</a>
                 <a href="/superadmin/promo-sms" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📣 Promo SMS</a>
                 <a href="/superadmin/billing/settings" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">💰 Billing Settings</a>
+                <a href="/superadmin/resellers" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🤝 Resellers</a>
                 <a href="/superadmin/document-prices" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">📄 Document Prices</a>
                 <a href="/superadmin/billing/school-categories" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🏷️ School Categories</a>
                 <a href="/superadmin/db-diagnostic" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl text-xs font-bold transition">🔍 DB Diagnostic</a>
@@ -5308,6 +5315,7 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
                 <a href="/timetable/teachers/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">📅 My Timetable</a>
                 <a href="/finance/staff/collect/{school_id}" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-3 py-2 rounded-xl transition">💰 Collect Fees</a>
                 <a href="/schemes/my-schemes/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">📘 My Schemes of Work</a>
+                <a href="/refer" class="bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold px-3 py-2 rounded-xl transition">🎁 Refer a School &amp; Earn</a>
                 <a href="/schemes/records/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">🗂 Teacher Records</a>
                 <a href="/staff/wallet/{school_id}" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-xl transition">💳 My Wallet</a>
                 <a href="/staff/profile/{school_id}" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-2 rounded-xl transition">👤 My Profile</a>
@@ -11401,3 +11409,6 @@ def internal_school_info(school_id: int, request: Request):
 # Signed login cookies. Keep this last, so it runs before everything else.
 from session_guard import SignedSessionCookies
 app.add_middleware(SignedSessionCookies)
+
+from reseller_routes import router as reseller_router
+app.include_router(reseller_router)
