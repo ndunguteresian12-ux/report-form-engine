@@ -116,11 +116,19 @@ _PLAN_CSS = """<style>
   body { background:#eef2f0; } }
 @media screen and (max-width:600px) { .plan { padding:10px; } .plan th, .plan td { padding:3px; font-size:10pt; } }
 @media print { .plan { width:auto; max-width:none; border:0; box-shadow:none; padding:10mm 12mm; } }
+.plan.record { width:297mm; } .plan.record .gap td { border:0; }
+@media print { .plan.record { padding:0 8mm; } }
+.pagefoot { text-align:center; font-size:9pt; color:#475569; font-family:"Times New Roman",serif; }
+@media print { .pagefoot { position:fixed; left:0; right:0; bottom:2.5mm; } }
 </style>"""
 
 
+def _foot(staff, school):
+    return f'<div class="pagefoot">{esc(staff["full_name"])} &middot; {esc(school)}</div>'
+
+
 def _page(school, title, toolbar, body, landscape=False, subject=""):
-    return HTMLResponse(translate(subject, f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    return HTMLResponse(translate(subject, f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="eh-nodark">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(school)}</title><style>
 @page {{ size: A4 {'landscape' if landscape else 'portrait'}; margin: 0; }}
 body {{ font-family: Arial, sans-serif; color:#111; margin:0; padding:12px; font-size:13px; }}
@@ -222,7 +230,7 @@ document.getElementById('save').onclick=async()=>{
   catch(e){msg.textContent='Could not save. Your text is still here; check the connection or log in again in another tab.'}};
 addEventListener('beforeunload',e=>{if(changed.size)e.preventDefault()});})();
 </script>"""
-    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + script, subject=copy["subject_name"])
+    return _page(school, "Lesson plans", toolbar, _PLAN_CSS + ("".join(plans) or "<p>This scheme has no lessons yet.</p>") + _foot(staff, school) + script, subject=copy["subject_name"])
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/lessons")
@@ -266,7 +274,7 @@ def record_of_work(school_id: int, copy_id: int, request: Request, saved: str = 
 <td>{esc(row['strand'])}</td><td>{esc(row['sub_strand'])}</td>
 <td><textarea name="work_{i}" rows="3">{esc(work)}</textarea></td>
 <td><textarea name="reflection_{i}" rows="3">{esc(record.get('reflection'))}</textarea></td><td></td></tr>""")
-    table = f"""<form id="record" method="post" class="sheet"><div class="top"><h1>{esc(school)}</h1><h2>RECORD OF WORK COVERED</h2>
+    table = f"""<form id="record" method="post" class="sheet plan record"><div class="top"><h1>{esc(school)}</h1><h2>RECORD OF WORK COVERED</h2>
 <p><b>Teacher:</b> {esc(staff['full_name'])} &nbsp; <b>TSC No.:</b> {esc(staff['tsc_number'])} &nbsp; <b>Learning area:</b> {esc(copy['subject_name'])} &nbsp;
 <b>Grade:</b> {esc(copy['grade_name'])} {esc(copy.get('stream'))} &nbsp; <b>Term:</b> {esc(copy['term'])} &nbsp; <b>Year:</b> {esc(copy['year'])}</p></div>
 <div class="scroll"><table style="min-width:850px"><thead><tr class="gap"><td colspan="8"></td></tr>
@@ -275,7 +283,7 @@ def record_of_work(school_id: int, copy_id: int, request: Request, saved: str = 
     toolbar = f"""<a href="/schemes/edit/{school_id}/{copy_id}">← Scheme</a>
 <a href="/schemes/documents/{school_id}/{copy_id}/lessons">Lesson plans</a>
 <button type="submit" form="record">Save record</button>{'<b>Saved.</b>' if saved else ''}"""
-    return _page(school, "Record of work", toolbar, table, landscape=True, subject=copy["subject_name"])
+    return _page(school, "Record of work", toolbar, _PLAN_CSS + table + _foot(staff, school), landscape=True, subject=copy["subject_name"])
 
 
 @router.post("/schemes/documents/{school_id}/{copy_id}/record")

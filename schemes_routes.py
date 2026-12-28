@@ -1703,6 +1703,8 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             /* No page margin, so the browser cannot print its own date, title or web address.
                The blank rows in the table head and foot give each page its margin instead. */
             @page {{ size: A4 landscape; margin: 0; }}
+            .pagefoot {{ text-align: center; font-size: 11px; color: #475569; }}
+            @media print {{ .pagefoot {{ position: fixed; left: 0; right: 0; bottom: 2.5mm; }} }}
             .gap td {{ height: 8mm; border: none; padding: 0; }}
             body {{ font-family: Arial, sans-serif; color: #1e293b; padding: 16px; font-size: 14px; }}
             @media print {{ body > *:not(.doc), .no-print {{ display: none !important; }} body {{ margin: 0; padding: 0; }} .letterhead {{ padding-top: 8mm; }} }}
@@ -1749,27 +1751,6 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
                 </dl>
             </div>
         </section>
-        <div class="letterhead">
-        <div style="display:flex;align-items:center;gap:14px;border-bottom:3px double #4f46e5;padding-bottom:10px;">
-            {logo_html}
-            <div>
-                <h1 style="margin:0;font-size:21px;">{esc(school_name)}</h1>
-                <p style="margin:2px 0 0;font-size:15px;font-weight:bold;">SCHEME OF WORK</p>
-            </div>
-        </div>
-        <table style="margin-top:10px;border:none;">
-            <tr>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Teacher:</b> {esc(teacher_display_name)}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>TSC No.:</b> {esc(tsc_display)}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Learning Area:</b> {esc(copy['subject_name'])}</td>
-            </tr>
-            <tr>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Grade:</b> {esc(copy['grade_name'])} {esc(copy['stream']) if copy['stream'] != 'ALL' else ''}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Term:</b> {esc(copy['term'])}</td>
-                <td style="border:none;padding:3px 0;font-size:14px;"><b>Year:</b> {copy['year']}</td>
-            </tr>
-        </table>
-        </div>
         <table>
             <colgroup><col style="width:3%"><col style="width:3%"><col style="width:9%"><col style="width:9%"><col style="width:15%"><col style="width:16%"><col style="width:10%"><col style="width:13%"><col style="width:12%"><col style="width:10%"></colgroup>
             <thead>
@@ -1783,7 +1764,7 @@ def scheme_copy_print(school_id: int, copy_id: int, request: Request):
             <tbody>{rows_html or "<tr><td colspan='10' style='padding:20px;text-align:center;color:#94a3b8;'>No lessons added yet.</td></tr>"}</tbody>
             <tfoot><tr class="gap"><td colspan="10"></td></tr></tfoot>
         </table>
-        <p style="margin:0 0 4px;font-size:12px;color:#64748b;text-align:center;">{esc(school_name)}</p>
+        <div class="pagefoot">{esc(staff["full_name"] or "")} &middot; {esc(school_name)}</div>
         </div>
     </body>
     </html>
