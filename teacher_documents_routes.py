@@ -111,7 +111,7 @@ _PLAN_CSS = """<style>
   padding:3px 8px; margin:11px 0 5px; break-after:avoid; }
 .plan table { margin:8px 0; } .plan th, .plan td { border:1px solid #9db8ad; padding:5px 7px; }
 .plan th { background:#064e3b; color:#fff; }
-.plan p, .plan li { orphans:2; widows:2; } .plan .fill { min-height:22px; }
+.plan p, .plan li { orphans:2; widows:2; } @media print { .plan .missing { display:none; } } .plan .fill { min-height:22px; }
 @media screen { .plan [contenteditable]:hover, .plan [contenteditable]:focus { background:#fffbeb; outline:1px dashed #b45309; }
   body { background:#eef2f0; } }
 @media screen and (max-width:600px) { .plan { padding:10px; } .plan th, .plan td { padding:3px; font-size:10pt; } }
@@ -179,6 +179,16 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
                              for i in range(-(-len(steps) // size)))
         kiq = " ".join(_bullets(row["key_inquiry_questions"]))
         extra = _competencies(copy, row["sub_strand"])
+        def section(kind, heading):
+            items = extra.get(kind)
+            saved = edits.get((*_key(row), kind))
+            # Nothing to show: left off the printout, but the teacher can still fill it on screen.
+            hide = "" if (items or saved) else " missing"
+            return f'<div class="part{hide}"><h3>{heading}</h3>{box(kind, listing(items), "div")}</div>'
+
+        def filled(heading, content, present):
+            return f"<h3>{heading}</h3>{content}" if present else ""
+
         listing = lambda items: "<ul>" + "".join(f"<li>{esc(i)}</li>" for i in items) + "</ul>" if items else '<p class="fill" contenteditable></p>'
         record = records.get(_key(row)) or {}
         date = record.get("date_taught")
@@ -203,16 +213,16 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
 <p><b>Term:</b> {esc(copy['term'])} &nbsp; <b>Year:</b> {esc(copy['year'])} &nbsp; <b>Week:</b> {esc(_key(row)[0])} &nbsp; <b>Lesson:</b> {esc(_key(row)[1])}</p>
 <h3>Strand</h3><p>{esc(row['strand'])}</p><h3>Sub-strand</h3><p>{esc(row['sub_strand'])}</p>
 <h3>Specific learning outcomes</h3><p style="white-space:pre-line">{esc(row['learning_outcomes'])}</p>
-<h3>Key inquiry question(s)</h3><p>{esc(kiq)}</p>
-<h3>Core competencies</h3>{listing(extra.get('c'))}<h3>Values</h3>{listing(extra.get('v'))}
-<h3>Pertinent and contemporary issues</h3>{listing(extra.get('p'))}
-<h3>Learning resources</h3>{listing(_bullets(row['learning_resources']))}
+{filled("Key inquiry question(s)", f"<p>{esc(kiq)}</p>", kiq)}
+{section('c', 'Core competencies')}{section('v', 'Values')}
+{section('p', 'Pertinent and contemporary issues')}
+{filled("Learning resources", listing(_bullets(row["learning_resources"])), _bullets(row["learning_resources"]))}
 <h3>Organisation of learning</h3>
 <p><b>Introduction (5 minutes)</b></p>{box('intro', esc(intro))}
 <p><b>Lesson development ({minutes - 10} minutes)</b></p>{box('steps', steps_html, 'div')}
 <p><b>Conclusion (5 minutes)</b></p>{box('end', esc(end))}
 <h3>Extended activity</h3>{box('extended', esc(extended))}
-<h3>Assessment</h3>{listing(_bullets(row['assessment_methods']))}
+{filled("Assessment", listing(_bullets(row["assessment_methods"])), _bullets(row["assessment_methods"]))}
 <h3>Reflection on the lesson</h3>{box('reflection', esc(record.get('reflection')), css='fill')}</section>""")
 
     options = "".join(f'<option value="{esc(w)}"{" selected" if w == week else ""}>Week {esc(w)}</option>' for w in weeks)
@@ -223,7 +233,7 @@ def lesson_plans(school_id: int, copy_id: int, request: Request, week: str = Non
 <button type="button" id="save">Save changes</button><span id="msg" role="status"></span>"""
     script = """<script>
 (()=>{const changed=new Set(), msg=document.getElementById('msg');
-document.addEventListener('input',e=>{if(e.target.dataset.f){changed.add(e.target);msg.textContent='Not saved yet'}});
+document.addEventListener('input',e=>{if(e.target.dataset.f){changed.add(e.target);const part=e.target.closest('.part'); if(part) part.classList.toggle('missing',!e.target.innerText.trim());msg.textContent='Not saved yet'}});
 document.getElementById('save').onclick=async()=>{
   const items=[...changed].map(el=>({week:el.dataset.w,lesson:el.dataset.l,field:el.dataset.f,content:el.innerText.trim()}));
   try{const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(items)});
@@ -241,7 +251,7 @@ async def save_lesson_plans(school_id: int, copy_id: int, request: Request):
         return auth_error
     rows = _load(request, school_id, copy_id)[3]  # also checks this teacher may edit
     planned = {_key(r) for r in rows}
-    allowed = {"date", "time", "roll", "intro", "steps", "end", "extended", "reflection"}
+    allowed = {"date", "time", "roll", "intro", "steps", "end", "extended", "reflection", "c", "v", "p"}
     items = await request.json()
     with get_db_connection() as conn:
         with conn.cursor() as cur:
