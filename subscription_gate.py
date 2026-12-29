@@ -24,7 +24,7 @@ OUT_OF_SERVICE = """<!DOCTYPE html><html><head><meta name="viewport" content="wi
 <title>Elimu Hub | Out of service</title></head>
 <body style="font-family:system-ui,sans-serif;text-align:center;padding:64px 20px;color:#16243a">
 <h1>Out of service</h1><p>Please contact your school admin.</p>
-<p><a href="javascript:history.back()">Go back</a></p></body></html>"""
+<p><a href="/staff/dashboard/__SCHOOL__" style="display:inline-block;padding:13px 26px;border-radius:24px;background:#047857;color:#fff;font-weight:700;text-decoration:none">&#8592; Back to dashboard</a></p></body></html>"""
 
 # Staff pages that are switched off while the school is unpaid (plus PRINT_PATHS).
 STAFF_BLOCKED = ("/staff/bulk-entry", "/admin/scores/", "/api/v1/scores/", "/admin/reports/",
@@ -44,6 +44,11 @@ text-decoration:underline">Pay now</a></div>"""
 NO_PRINT = """<script>(function(){function pay(){location.href="/billing/subscription/__SCHOOL__"}
 window.print=pay;window.addEventListener("beforeprint",pay)})()</script><style>@media print{body>*{display:none!important}body::before{content:
 "Printing is disabled until your school's subscription is paid.";display:block;padding:40px;font-size:20px}}</style>"""
+
+
+def _out_of_service(school):
+    # A real link: it also works in a new tab, where there is no page to go back to.
+    return HTMLResponse(OUT_OF_SERVICE.replace("__SCHOOL__", str(int(school))), status_code=403)
 
 
 async def gate(request: Request, call_next):
@@ -66,7 +71,7 @@ async def gate(request: Request, call_next):
     pay_page = f"/billing/subscription/{int(school)}"
     if staff:
         if any(word in path for word in STAFF_BLOCKED + PRINT_PATHS):
-            return HTMLResponse(OUT_OF_SERVICE, status_code=403)
+            return _out_of_service(school)
     elif any(word in path for word in PRINT_PATHS):
         return RedirectResponse(pay_page, status_code=303)
 
@@ -75,7 +80,7 @@ async def gate(request: Request, call_next):
     if (any(k in kind for k in DOWNLOADS)
             or "attachment" in response.headers.get("content-disposition", "").lower()):
         if staff:
-            return HTMLResponse(OUT_OF_SERVICE, status_code=403)
+            return _out_of_service(school)
         return RedirectResponse(pay_page, status_code=303)
     if "text/html" not in kind:
         return response
