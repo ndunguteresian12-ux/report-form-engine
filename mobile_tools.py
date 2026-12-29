@@ -31,7 +31,7 @@ def add_tools(path, page, role):
     buttons = ""
     if not NO_BACK.search(path) and not re.search("\u2190|&larr;|>\\s*Back\\b|Back to ".encode(), page):
         buttons += _BACK
-    view_only = bool(REPORT_FORMS.search(path)) and role not in ("admin", "superadmin")
+    view_only = bool(REPORT_FORMS.search(path)) and role == "staff"  # admin_pro is an admin too
     if DOCUMENTS.search(path) and not view_only:
         buttons += _DOWNLOAD
     extra = (_BAR.replace("__BUTTONS__", buttons).encode() if buttons else b"") + (_HIDE_FOR_STAFF if role == "staff" else b"") + (_VIEW_ONLY if view_only else b"")
@@ -43,7 +43,7 @@ async def _tools(request, call_next):
     path = request.url.path
     if ADMIN_ONLY.search(path) or (REPORT_FORMS.search(path) and request.method != "GET"):
         user = get_current_session_user(request)
-        if not user or user.get("role") not in ("admin", "superadmin"):
+        if not user or user.get("role") == "staff":
             return HTMLResponse('<p style="font:16px system-ui;padding:24px">Only a school admin can send or change report forms. '
                                 '<a href="javascript:history.back()">Go back</a></p>', status_code=403)
     response = await call_next(request)
