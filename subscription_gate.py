@@ -55,7 +55,7 @@ async def gate(request: Request, call_next):
     path = request.url.path
     role = request.cookies.get("session_role")        # set by security.py, not by the browser
     school = request.cookies.get("session_school_id", "")
-    if role not in ("admin", "admin_pro", "staff") or not school.isdigit() or path.startswith(OPEN):
+    if role not in ("admin", "admin_pro", "staff", "bursar") or not school.isdigit() or path.startswith(OPEN):
         return await call_next(request)
 
     from mpesa_routes import BILLING_ENFORCED, is_school_subscription_active
