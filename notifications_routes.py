@@ -872,6 +872,7 @@ def newsletter_management(school_id: int, request: Request, posted: str = None):
             </div>
             <p class="text-xs text-slate-600 mt-1.5 whitespace-pre-wrap">{esc(p['body'])}</p>
             <p class="text-[10px] text-slate-400 mt-2">{p['created_at'].strftime('%d %b %Y, %I:%M %p')}{f" — posted by {esc(p['posted_by_name'])}" if p['posted_by_name'] else ""}</p>
+            <a href="/admin/newsletter/{school_id}/print/{p['id']}" class="inline-block mt-2 bg-indigo-700 text-white text-xs font-bold px-3 py-2 rounded-lg">🖨️ Print for learners (with fees)</a>
         </div>
         """ for p in posts)
 

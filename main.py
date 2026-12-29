@@ -874,6 +874,7 @@ def bootstrap_database_schema():
                 -- NULL means "not uploaded yet", in which case the line
                 -- stays blank exactly as it always has.
                 ALTER TABLE schools ADD COLUMN IF NOT EXISTS hoi_signature_url VARCHAR(512);
+                ALTER TABLE schools ADD COLUMN IF NOT EXISTS motto VARCHAR(200);
 
                 CREATE TABLE IF NOT EXISTS school_settings (
                     school_id INTEGER PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE,
@@ -1425,6 +1426,7 @@ bootstrap_finance_schema()
 app.include_router(finance_router)
 from finance_ledger import router as finance_ledger_router
 app.include_router(finance_ledger_router)
+app.include_router(newsletter_print_router)
 
 # --- Schemes of Work module (extracted to its own file — see schemes_routes.py) ---
 from schemes_routes import router as schemes_router, bootstrap_schemes_schema, roll_forward_scheme_copies
@@ -3481,6 +3483,7 @@ def fix_schools_school_type_column(request: Request):
             cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership VARCHAR(10);")
             cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS ownership_confirmed_at TIMESTAMP;")
             cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS hoi_signature_url VARCHAR(512);")
+            cur.execute("ALTER TABLE schools ADD COLUMN IF NOT EXISTS motto VARCHAR(200);")
             conn.commit()
 
     return RedirectResponse(url="/superadmin/db-diagnostic?table=schools", status_code=303)
@@ -8810,6 +8813,7 @@ def output_batch_class_report_forms(school_id: int, request: Request, grade_name
                             <div style="flex-grow:1; text-align:center;">
                                 <h1 style="color:{theme['hex']}; font-size:28px; font-weight:900; margin:0 0 2px 0; text-transform:uppercase; letter-spacing:0.5px;">{esc(school['name'])}</h1>
                                 <p style="margin:2px 0; font-size:12px; color:#222;"><b>Location Address:</b> {esc(school['physical_address'])} &nbsp;|&nbsp; <b>Sub-County:</b> {esc(school['sub_county'])}</p>
+                                {f'<p style="margin:2px 0; font-size:12px; font-style:italic; color:#222;">Motto: {esc(school["motto"])}</p>' if school.get('motto') else ''}
                                 <div style="background:{theme['hex']}; color:white; font-weight:bold; font-size:13px; padding:4px; margin-top:6px; text-transform:uppercase; letter-spacing:1px; border-radius:4px;">Official {st['active_cycle']} Progress Analytics Report</div>
                             </div>
                         </div>
@@ -9782,6 +9786,11 @@ def school_profile_view(school_id: int, request: Request, saved: str = None, sig
                     </div>
                 </div>
 
+                <div>
+                    <label class="text-xs font-bold text-slate-600 block mb-1">School Motto (optional)</label>
+                    <input type="text" name="motto" maxlength="200" value="{esc(school.get('motto') or '')}" placeholder="Shown on report forms and newsletters" class="w-full border p-2.5 rounded-xl text-sm">
+                </div>
+
                 <div class="pt-4 border-t">
                     <h3 class="text-xs font-bold uppercase tracking-wider text-violet-700 mb-3">Administrator Account</h3>
                     <div class="space-y-3">
@@ -9843,6 +9852,7 @@ def update_school_profile(
     admin_full_name: str = Form(...),
     admin_email: str = Form(...),
     admin_phone_number: str = Form(""),
+    motto: str = Form(None),
 ):
     auth_error = require_admin_session(request, school_id)
     if auth_error:
@@ -9867,6 +9877,8 @@ def update_school_profile(
             cur.execute("""
                 UPDATE schools SET name = %s, sub_county = %s, physical_address = %s WHERE id = %s;
             """, (school_name, sub_county, physical_address, school_id))
+            if motto is not None:
+                cur.execute("UPDATE schools SET motto = %s WHERE id = %s;", (motto.strip()[:200] or None, school_id))
 
             try:
                 cur.execute("""
