@@ -1394,7 +1394,8 @@ def bootstrap_super_admin():
     logger.info(f"Super admin account ready: {email}")
 
 # 3. Call it on startup
-bootstrap_database_schema()
+from boot_lock import run_safely
+run_safely(bootstrap_database_schema)
 bootstrap_super_admin()
 
 # --- Server-side sessions and rate limits (see security.py) ---
