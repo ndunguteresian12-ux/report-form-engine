@@ -23,7 +23,7 @@ border:0;border-radius:22px;font:bold 14px Arial,sans-serif;color:#fff;backgroun
 .eh-bar .eh-dl{margin-left:auto;background:#047857}body{padding-bottom:70px}@media print{.eh-bar{display:none!important}body{padding-bottom:0}}</style>
 <div class="eh-bar">__BUTTONS__</div>"""
 _BACK = """<button type="button" onclick="history.length>1?history.back():location.assign('/')">&#8592; Back</button>"""
-_DOWNLOAD = """<button type="button" class="eh-dl" onclick="alert('Choose Save as PDF. On iPhone, pinch the preview open, then Share and Save to Files.');window.print()">&#11015; Download PDF</button>"""
+_DOWNLOAD = """<button type="button" class="eh-dl" title="Then choose Save as PDF" onclick="window.print()">&#11015; Download PDF</button>"""
 
 
 def add_tools(path, page, role):
