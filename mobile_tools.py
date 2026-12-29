@@ -1,7 +1,7 @@
 """Phone-friendly Back and Download PDF buttons. Staff may view report forms only."""
 import re
 
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from shared import get_current_session_user
 
@@ -26,6 +26,17 @@ _BACK = """<button type="button" onclick="history.length>1?history.back():locati
 _DOWNLOAD = """<button type="button" class="eh-dl" title="Then choose Save as PDF" onclick="window.print()">&#11015; Download PDF</button>"""
 
 
+# Admin pages a staff account is sent away from (the menu must never lead there).
+STAFF_KEPT_OUT = re.compile(r"^/(admin/dashboard|finance/dashboard|schemes/manage|timetable/(dashboard|plans|subjects-config|periods|"
+                            r"custom-subjects|subject-availability|sync-rules|class-links|constraints|diagnostic))/")
+
+
+def staff_menu(page, school_id):
+    """The side menu picks its links from the page address: make it follow the role."""
+    page = page.replace(b"var sid = idMatch ? idMatch[1] : '';", b"var sid = '%d';" % int(school_id))
+    return page.replace(b"path.indexOf('/staff/') !== -1 ||", b"true || path.indexOf('/staff/') !== -1 ||")
+
+
 def add_tools(path, page, role):
     """The page with whatever buttons it is missing."""
     buttons = ""
@@ -46,13 +57,20 @@ async def _tools(request, call_next):
         if not user or user.get("role") == "staff":
             return HTMLResponse('<p style="font:16px system-ui;padding:24px">Only a school admin can send or change report forms. '
                                 '<a href="javascript:history.back()">Go back</a></p>', status_code=403)
+    if STAFF_KEPT_OUT.search(path):
+        user = get_current_session_user(request)
+        if user and user.get("role") == "staff":
+            return RedirectResponse(f"/staff/dashboard/{user['school_id']}", status_code=303)
     response = await call_next(request)
     if request.method != "GET" or response.status_code != 200 or "text/html" not in response.headers.get("content-type", ""):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
     role = None
-    if REPORT_FORMS.search(path) or b"/notifications/progress-reports/" in body:
-        role = (get_current_session_user(request) or {}).get("role")
+    if REPORT_FORMS.search(path) or b"/notifications/progress-reports/" in body or b"elimu-nav-root" in body:
+        user = get_current_session_user(request) or {}
+        role = user.get("role")
+        if role == "staff":
+            body = staff_menu(body, user["school_id"])
     new = HTMLResponse(add_tools(path, body, role), status_code=200)
     # Keep the original headers (cookies included); only the length has changed.
     new.raw_headers = [h for h in response.raw_headers if h[0].lower() != b"content-length"] + [
