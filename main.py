@@ -1425,6 +1425,7 @@ from finance_routes import router as finance_router, bootstrap_finance_schema
 bootstrap_finance_schema()
 app.include_router(finance_router)
 from finance_ledger import router as finance_ledger_router
+from newsletter_print import router as newsletter_print_router
 app.include_router(finance_ledger_router)
 app.include_router(newsletter_print_router)
 
