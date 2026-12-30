@@ -15,6 +15,20 @@ MODULES = {
 }
 
 
+# School type -> the module it does not use.
+TYPES = {"mixed": ("Day and boarding", None), "day": ("Day school only", "boarding"), "boarding": ("Boarding school only", "transport")}
+
+
+def school_type(school_id):
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS boarding_type TEXT NOT NULL DEFAULT 'mixed';")
+            cur.execute("SELECT boarding_type FROM school_settings WHERE school_id = %s;", (school_id,))
+            row = cur.fetchone()
+        conn.commit()
+    return row[0] if row and row[0] in TYPES else "mixed"
+
+
 def _guard(request, school_id, module=None):
     error = require_admin_session(request, school_id)
     if error:
@@ -23,6 +37,8 @@ def _guard(request, school_id, module=None):
         return HTMLResponse("Only a school admin can open Operations.", status_code=403)
     if module and module not in MODULES:
         raise HTTPException(status_code=404)
+    if module and module == TYPES[school_type(school_id)][1]:
+        return RedirectResponse(f"/operations/{school_id}", status_code=303)
     return None
 
 
@@ -48,8 +64,28 @@ td,th{{text-align:left;padding:7px;border-bottom:1px solid #e2e8f0}} div.t{{over
 
 @router.get("/operations/{school_id}")
 def home(school_id: int, request: Request):
-    return _guard(request, school_id) or _page("Operations", f"/admin/dashboard/{school_id}",
-        "".join(f'<a class="card" href="/operations/{school_id}/{k}">{v[0]}</a>' for k, v in MODULES.items()))
+    error = _guard(request, school_id)
+    if error:
+        return error
+    kind = school_type(school_id)
+    cards = "".join(f'<a class="card" href="/operations/{school_id}/{k}">{v[0]}</a>' for k, v in MODULES.items() if k != TYPES[kind][1])
+    options = "".join(f'<option value="{k}"{" selected" if k == kind else ""}>{v[0]}</option>' for k, v in TYPES.items())
+    return _page("Operations", f"/admin/dashboard/{school_id}", cards +
+                 f'<section><form method="post" action="/operations/{school_id}/type"><label>Our school is<select name="kind">{options}</select></label><button>Save</button></form></section>')
+
+
+@router.post("/operations/{school_id}/type")
+def set_type(school_id: int, request: Request, kind: str = Form(...)):
+    error = _guard(request, school_id)
+    if error:
+        return error
+    school_type(school_id)  # makes sure the column exists
+    if kind in TYPES:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE school_settings SET boarding_type = %s WHERE school_id = %s;", (kind, school_id))
+            conn.commit()
+    return RedirectResponse(f"/operations/{school_id}", status_code=303)
 
 
 @router.get("/operations/{school_id}/{module}")
