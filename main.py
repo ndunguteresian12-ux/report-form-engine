@@ -3123,6 +3123,7 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
                 <a href="/admin/notifications/custom/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📢 Send Notification</a>
                 <a href="/admin/sms-wallet/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💬 SMS Credit</a>
                 <a href="/admin/newsletter/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📰 Newsletter</a>
+                <a href="/payroll/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💰 Payroll</a>
                 <a href="/operations/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🏫 Operations</a>
                 <a href="/admin/bursars/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💼 Bursar</a>
                 <a href="/timetable/dashboard/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📅 Timetable</a>
@@ -11435,3 +11436,6 @@ app.include_router(reseller_router)
 
 from operations import router as operations_router
 app.include_router(operations_router)
+
+from payroll import router as payroll_router
+app.include_router(payroll_router)

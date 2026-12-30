@@ -9,7 +9,7 @@ from shared import get_db_connection, get_password_hash, get_current_session_use
 
 router = APIRouter()
 # The ONLY places a bursar may go. Anything new is closed to them unless added here.
-ALLOWED = re.compile(r"^/(finance/|api/v1/finance/|billing/|api/v1/billing/|api/v1/auth/|login|logout|static/|forgot-password|reset-password|sw\.js|manifest|favicon|$)")
+ALLOWED = re.compile(r"^/(payroll/|finance/|api/v1/finance/|billing/|api/v1/billing/|api/v1/auth/|login|logout|static/|forgot-password|reset-password|sw\.js|manifest|favicon|$)")
 
 
 async def _guard(request, call_next):
@@ -26,7 +26,12 @@ async def _guard(request, call_next):
     if not ALLOWED.match(path):
         return HTMLResponse('<p style="font:16px system-ui;padding:24px">A bursar account can only use Finance. '
                             f'<a href="/finance/dashboard/{school}">Go to Finance</a></p>', status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if path.startswith("/finance/dashboard/") and "text/html" in response.headers.get("content-type", ""):
+        body = b"".join([c async for c in response.body_iterator]).decode()
+        link = f'<a href="/payroll/{school}" style="position:fixed;right:12px;top:12px;z-index:9999;background:#047857;color:#fff;padding:10px 16px;border-radius:20px;font-weight:700">💰 Payroll</a>'
+        return HTMLResponse(body.replace("</body>", link + "</body>"), status_code=response.status_code)
+    return response
 
 
 def install_bursar(app):
