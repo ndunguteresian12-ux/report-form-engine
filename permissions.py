@@ -56,7 +56,9 @@ def permissions_page(school_id: int, request: Request, saved: str = ""):
         return auth_error
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT allow_marks_edit_delete FROM school_settings WHERE school_id = %s;", (school_id,))
+            cur.execute("ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS staff_can_print BOOLEAN NOT NULL DEFAULT FALSE;")
+            conn.commit()
+            cur.execute("SELECT allow_marks_edit_delete, staff_can_print FROM school_settings WHERE school_id = %s;", (school_id,))
             settings = cur.fetchone()
             cur.execute("SELECT id, full_name, email, can_edit_marks FROM users WHERE school_id = %s AND role = 'staff' "
                         "ORDER BY full_name NULLS LAST, email;", (school_id,))
@@ -67,7 +69,7 @@ def permissions_page(school_id: int, request: Request, saved: str = ""):
         f'value="{s["id"]}" {check(s["can_edit_marks"])} class="w-5 h-5">{esc(s["full_name"] or s["email"])}</label>'
         for s in staff) or '<p class="text-sm text-slate-500">No teachers yet.</p>'
     return f"""<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Elimu Hub | Marks editing</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
+    <title>Elimu Hub | Staff permissions</title><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head>
     <body class="bg-slate-100 min-h-screen p-4 sm:p-8"><div class="max-w-xl mx-auto space-y-4">
     <a href="/admin/dashboard/{school_id}" class="text-sm font-bold text-emerald-700">Back to dashboard</a>
     <form method="post" action="/api/v1/marks-permissions/{school_id}" class="bg-white rounded-2xl border p-6 space-y-3">
@@ -76,6 +78,9 @@ def permissions_page(school_id: int, request: Request, saved: str = ""):
       <label class="flex items-center gap-3 text-sm font-bold"><input type="checkbox" name="everyone" value="1"
         {check(settings and settings["allow_marks_edit_delete"])} class="w-5 h-5">All teachers</label>
       <p class="text-xs text-slate-500">Or choose individual teachers:</p><div>{rows}</div>
+      <h2 class="text-lg font-black pt-3 border-t">Staff printing</h2>
+      <label class="flex items-center gap-3 text-sm font-bold"><input type="checkbox" name="staff_print" value="1"
+        {check(settings and settings["staff_can_print"])} class="w-5 h-5">Staff may print and download report forms and analysis</label>
       <button class="w-full bg-emerald-700 text-white font-bold py-3 rounded-xl">Save</button>
     </form></div></body></html>"""
 
@@ -89,8 +94,9 @@ async def save_permissions(school_id: int, request: Request):
     chosen = [int(v) for v in form.getlist("teacher") if str(v).isdigit()]
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("UPDATE school_settings SET allow_marks_edit_delete = %s WHERE school_id = %s;",
-                        (bool(form.get("everyone")), school_id))
+            cur.execute("ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS staff_can_print BOOLEAN NOT NULL DEFAULT FALSE;")
+            cur.execute("UPDATE school_settings SET allow_marks_edit_delete = %s, staff_can_print = %s WHERE school_id = %s;",
+                        (bool(form.get("everyone")), bool(form.get("staff_print")), school_id))
             cur.execute("UPDATE users SET can_edit_marks = (id = ANY(%s::int[])) WHERE school_id = %s AND role = 'staff';",
                         (chosen, school_id))
             conn.commit()

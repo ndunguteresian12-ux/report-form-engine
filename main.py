@@ -1405,6 +1405,10 @@ from subscription_admin import router as subscription_admin_router
 app.include_router(subscription_admin_router)
 from marks_draft import marks_draft_js
 from theme import theme_head
+from mobile_tools import install_mobile_tools
+install_mobile_tools(app)
+from bursar import install_bursar
+install_bursar(app)
 from subscription_gate import install_subscription_gate
 install_subscription_gate(app)
 install_security(app)
@@ -11422,10 +11426,6 @@ def internal_school_info(school_id: int, request: Request):
         "grade_levels": grade_levels,
     }
 # Signed login cookies. Keep this last, so it runs before everything else.
-from mobile_tools import install_mobile_tools
-install_mobile_tools(app)
-from bursar import install_bursar
-install_bursar(app)
 from session_guard import SignedSessionCookies
 app.add_middleware(SignedSessionCookies)
 

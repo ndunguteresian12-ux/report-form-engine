@@ -3,7 +3,7 @@ import re
 
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from shared import get_current_session_user
+from shared import get_current_session_user, get_db_connection
 
 # Sending report forms is for school admins only. Staff may view them, nothing more.
 ADMIN_ONLY = re.compile(r"^/(admin/notifications/progress-reports|api/v1/notifications/progress-reports)/")
@@ -37,12 +37,27 @@ def staff_menu(page, school_id):
     return page.replace(b"path.indexOf('/staff/') !== -1 ||", b"true || path.indexOf('/staff/') !== -1 ||")
 
 
-def add_tools(path, page, role):
+ANALYSIS = re.compile(r"^/admin/reports/")
+
+
+def staff_may_print(school_id):
+    """The admin's switch on the permissions page. Off if it was never set."""
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT staff_can_print FROM school_settings WHERE school_id = %s;", (school_id,))
+                row = cur.fetchone()
+        return bool(row and row[0])
+    except Exception:
+        return False
+
+
+def add_tools(path, page, role, allowed=False):
     """The page with whatever buttons it is missing."""
     buttons = ""
     if not NO_BACK.search(path) and not re.search("\u2190|&larr;|>\\s*Back\\b|Back to ".encode(), page):
         buttons += _BACK
-    view_only = bool(REPORT_FORMS.search(path)) and role == "staff"  # admin_pro is an admin too
+    view_only = bool(REPORT_FORMS.search(path) or ANALYSIS.search(path)) and role == "staff" and not allowed
     if DOCUMENTS.search(path) and not view_only:
         buttons += _DOWNLOAD
     extra = (_BAR.replace("__BUTTONS__", buttons).encode() if buttons else b"") + (_HIDE_FOR_STAFF if role == "staff" else b"") + (_VIEW_ONLY if view_only else b"")
@@ -65,13 +80,14 @@ async def _tools(request, call_next):
     if request.method != "GET" or response.status_code != 200 or "text/html" not in response.headers.get("content-type", ""):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
-    role = None
-    if REPORT_FORMS.search(path) or b"/notifications/progress-reports/" in body or b"elimu-nav-root" in body:
+    role, allowed = None, False
+    if REPORT_FORMS.search(path) or ANALYSIS.search(path) or b"/notifications/progress-reports/" in body or b"elimu-nav-root" in body:
         user = get_current_session_user(request) or {}
         role = user.get("role")
         if role == "staff":
             body = staff_menu(body, user["school_id"])
-    new = HTMLResponse(add_tools(path, body, role), status_code=200)
+            allowed = staff_may_print(user["school_id"])
+    new = HTMLResponse(add_tools(path, body, role, allowed), status_code=200)
     # Keep the original headers (cookies included); only the length has changed.
     new.raw_headers = [h for h in response.raw_headers if h[0].lower() != b"content-length"] + [
         h for h in new.raw_headers if h[0].lower() == b"content-length"]
