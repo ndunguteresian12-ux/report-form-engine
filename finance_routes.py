@@ -864,6 +864,8 @@ def run_carry_forward_balances(cur, school_id: int, from_term: str, from_year: i
                 """, (school_id, student_id, cat_id, to_term, to_year, closing, note, recorded_by))
             combinations_written += 1
 
+    from ops_billing import reapply_charges
+    reapply_charges(cur, school_id, to_term, to_year)  # transport, boarding and fines
     return combinations_written
 
 

@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from psycopg2.extras import RealDictCursor, Json
 
 from shared import get_db_connection, require_admin_session, get_current_session_user, esc
+from ops_billing import charge
 
 router = APIRouter()
 # title, thing, what its number means, what you do with it, needs a learner
@@ -35,6 +36,14 @@ def _low(module, item):
 def _meta_inputs(module, meta=None):
     return "".join(f'<label>{f}<input name="m{i}" maxlength="120" value="{esc((meta or {}).get(f, ""))}"></label>'
                    for i, f in enumerate(FIELDS[module]))
+
+
+def _term(cur, school_id):
+    """(term, year, library fine per day) from School Settings."""
+    cur.execute("ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS library_fine_per_day NUMERIC(8,2) NOT NULL DEFAULT 0;")
+    cur.execute("SELECT active_term, active_year, library_fine_per_day FROM school_settings WHERE school_id = %s;", (school_id,))
+    r = cur.fetchone()
+    return r["active_term"], r["active_year"], float(r["library_fine_per_day"])
 
 
 # School type -> the module it does not use.
@@ -187,7 +196,18 @@ def module_page(school_id: int, module: str, request: Request, msg: str = ""):
     extra = {"library": '<label>Due date<input name="due" type="date" required></label>',
              "inventory": '<label>Quantity<input name="qty" type="number" min="1" value="1" required></label>'}.get(module, "")
     options = "".join(f'<option value="{i["id"]}">{esc(i["name"])} ({i["free"]} free)</option>' for i in items if i["free"] > 0)
-    body = f"""<p><b>{esc(msg)}</b></p>{stats}
+    money = ""
+    if module in ("transport", "boarding"):
+        money = (f'<section class="no-print"><h3>Bill this term</h3><p>Adds each {thing.lower()}\'s “Fee per term” to its learners\' balances, once per term.</p>'
+                 f'<form method="post" action="{base}/bill" onsubmit="return confirm(\'Add these fees to learners balances?\')"><button>Bill learners</button></form></section>')
+    elif module == "library":
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                rate = _term(cur, school_id)[2]
+            conn.commit()
+        money = (f'<details class="no-print"><summary>Late fine: KES {rate:,.0f} a day</summary><form method="post" action="{base}/fine">'
+                 f'<label>KES per day late (0 = no fines)<input name="rate" type="number" min="0" max="1000" value="{rate:.0f}"></label><button>Save</button></form></details>')
+    body = f"""<p><b>{esc(msg)}</b></p>{stats}{money}
 <details open><summary>{verb}</summary><form method="post" action="{base}/assign"><label>{thing}<select name="item_id" required>{options}</select></label>{who}{extra}
 <label>{NOTE[module]}<input name="note" maxlength="120"></label><button>{verb}</button></form></details>
 <details><summary>Register a new {thing.lower()}</summary><form method="post" action="{base}/add"><label>{thing} name<input name="name" required maxlength="120"></label>
@@ -324,10 +344,52 @@ def assign(school_id: int, module: str, request: Request, item_id: int = Form(..
     return _act(request, school_id, module, work)
 
 
+@router.post("/operations/{school_id}/{module}/bill")
+def bill(school_id: int, module: str, request: Request):
+    def work(cur):
+        from finance_routes import FINANCE_MODULE_ENABLED
+        if module not in ("transport", "boarding") or not FINANCE_MODULE_ENABLED:
+            return "Finance is not switched on"
+        term, year, _ = _term(cur, school_id)
+        cur.execute("""SELECT r.student_id, i.meta->>'Fee per term' AS fee FROM ops_records r JOIN ops_items i ON i.id = r.item_id
+            WHERE i.school_id = %s AND i.module = %s AND r.closed_at IS NULL AND r.student_id IS NOT NULL;""", (school_id, module))
+        billed = skipped = 0
+        for row in cur.fetchall():
+            fee = (row["fee"] or "").replace(",", "").strip()
+            if fee.isdigit() and 0 < int(fee) <= 1_000_000:
+                billed += charge(cur, school_id, row["student_id"], module, module, term, year, int(fee))
+            else:
+                skipped += 1
+        return f"Billed {billed} learners for {term} {year}" + (f". {skipped} have no valid fee" if skipped else "")
+    return _act(request, school_id, module, work)
+
+
+@router.post("/operations/{school_id}/{module}/fine")
+def set_fine(school_id: int, module: str, request: Request, rate: int = Form(...)):
+    def work(cur):
+        _term(cur, school_id)
+        cur.execute("UPDATE school_settings SET library_fine_per_day = %s WHERE school_id = %s;", (max(0, min(rate, 1000)), school_id))
+        return "Saved"
+    return _act(request, school_id, module, work)
+
+
 @router.post("/operations/{school_id}/{module}/return")
 def give_back(school_id: int, module: str, request: Request, record_id: int = Form(...)):
     def work(cur):
         cur.execute("""UPDATE ops_records r SET closed_at = NOW() FROM ops_items i
-            WHERE r.id = %s AND i.id = r.item_id AND i.school_id = %s AND i.module = %s AND r.closed_at IS NULL;""", (record_id, school_id, module))
-        return "Done" if cur.rowcount else "Nothing changed"
+            WHERE r.id = %s AND i.id = r.item_id AND i.school_id = %s AND i.module = %s AND r.closed_at IS NULL
+            RETURNING r.student_id, GREATEST(CURRENT_DATE - r.due, 0) AS days;""", (record_id, school_id, module))
+        row = cur.fetchone()
+        if not row:
+            return "Nothing changed"
+        if module == "library" and row["days"] and row["student_id"]:
+            from finance_routes import FINANCE_MODULE_ENABLED
+            term, year, rate = _term(cur, school_id)
+            fine = int(rate * row["days"])
+            if fine and FINANCE_MODULE_ENABLED:
+                charge(cur, school_id, row["student_id"], "fine", f"fine:{record_id}", term, year, fine)
+                return f"Returned. Fine of KES {fine} added to fees"
+            if fine:
+                return f"Returned. Collect a fine of KES {fine}"
+        return "Done"
     return _act(request, school_id, module, work)
