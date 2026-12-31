@@ -497,7 +497,8 @@ LOADING_STATES_SCRIPT = r"""
             btn.disabled = true;
             btn.style.opacity = '0.65';
             btn.style.cursor = 'wait';
-            if (btn.tagName === 'BUTTON') {
+            var tapped = e.submitter || buttons[0];
+            if (btn.tagName === 'BUTTON' && btn === tapped) {
                 btn.innerHTML = '<span class="elimu-spinner"></span>' + btn.innerHTML;
             }
         });
