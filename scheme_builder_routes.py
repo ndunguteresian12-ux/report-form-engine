@@ -438,7 +438,7 @@ def kicd_lessons_per_week(level, subject):
     return KICD_LESSONS_PER_WEEK.get(level, {}).get(canonical_subject(subject), 0)
 
 
-def plan_term(weeks, lessons_per_week, midterm_on, midterm_week, midterm_days, assess_weeks, closing_weeks):
+def plan_term(weeks, lessons_per_week, midterm_on, midterm_week, midterm_days, assess_weeks, closing_weeks, start_week=1, start_lesson=1):
     """Lays the term out week by week.
 
     The last `closing_weeks` weeks are closing, the `assess_weeks` before
@@ -463,6 +463,13 @@ def plan_term(weeks, lessons_per_week, midterm_on, midterm_week, midterm_days, a
         else:
             wk["capacity"] = max(0, lessons_per_week - int(lessons_per_week * days / 5 + 0.5))
             wk["break_days"] = days
+    for wk in plan:
+        wk["first"] = 1
+        if wk["week"] < start_week and wk["kind"] in ("teach", "midterm"):
+            wk["kind"], wk["capacity"] = "opening", 0
+        elif wk["week"] == start_week and wk["kind"] == "teach" and start_lesson > 1:
+            wk["first"] = min(start_lesson, lessons_per_week)
+            wk["capacity"] = max(0, min(wk["capacity"], lessons_per_week - wk["first"] + 1))
     return plan
 
 
@@ -487,13 +494,17 @@ def build_scheme_rows(blocks, plan, lessons_per_week):
     rows, idx = [], 0
     for wk in plan:
         if wk["kind"] == "teach":
-            for lesson_no in range(1, wk["capacity"] + 1):
+            if wk["first"] > 1:
+                rows.append(_note_row(wk["week"], "OPENING", "Opening of school and opener assessment."))
+            for lesson_no in range(wk["first"], wk["first"] + wk["capacity"]):
                 if idx >= len(lessons):
                     break
                 rows.append(dict(lessons[idx], week_number=str(wk["week"]), lesson_number=str(lesson_no), reflection=""))
                 idx += 1
             if wk["break_days"]:
                 rows.append(_note_row(wk["week"], "MID-TERM BREAK", f"Mid-term break ({wk['break_days']} day(s) off this week)."))
+        elif wk["kind"] == "opening":
+            rows.append(_note_row(wk["week"], "OPENING", "Opening of school and opener assessment."))
         elif wk["kind"] == "midterm":
             rows.append(_note_row(wk["week"], "MID-TERM BREAK", "Mid-term break."))
         elif wk["kind"] == "assess":
@@ -655,6 +666,10 @@ BUILDER_PAGE = """
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">End-term assessment weeks</label><input id="assess" name="assess_weeks" type="number" min="0" max="3" value="1" class="w-full border p-2.5 rounded-xl text-sm"></div>
                 <div><label class="text-xs font-bold text-slate-600 block mb-1">Closing weeks</label><input id="closing" name="closing_weeks" type="number" min="0" max="2" value="1" class="w-full border p-2.5 rounded-xl text-sm"></div>
             </div>
+            <div class="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-wrap items-center gap-3 text-xs text-emerald-900">
+                <b>Teaching starts</b> <label>Week <input name="start_week" type="number" min="1" max="20" value="1" class="w-16 border p-1.5 rounded-lg bg-white"></label>
+                <label>Lesson <input name="start_lesson" type="number" min="1" max="15" value="1" class="w-16 border p-1.5 rounded-lg bg-white"></label>
+                <span>Use this for late opening or opener exams.</span></div>
             <div class="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center gap-3 text-xs text-amber-900">
                 <label class="font-bold flex items-center gap-2"><input type="checkbox" id="midOn" name="midterm" value="1" checked> Mid-term break</label>
                 <span>in week</span><input id="midWeek" name="midterm_week" type="number" min="1" max="20" class="w-16 border p-1.5 rounded-lg bg-white">
@@ -1114,7 +1129,11 @@ async def scheme_builder_generate(school_id: int, request: Request):
         raise HTTPException(status_code=400, detail="Please set the term, year, weeks and lessons per week.")
     if assess_weeks + closing_weeks >= weeks:
         raise HTTPException(status_code=400, detail="Assessment and closing weeks must be fewer than the weeks in the term.")
-    plan = plan_term(weeks, lpw, midterm_on, midterm_week, midterm_days, assess_weeks, closing_weeks)
+    start_week = _int_in_range(form.get("start_week"), 1, 1, 20)
+    start_lesson = _int_in_range(form.get("start_lesson"), 1, 1, 15)
+    if start_week > weeks - assess_weeks - closing_weeks or start_lesson > lpw:
+        raise HTTPException(status_code=400, detail="Teaching must start in a teaching week, on a lesson within the week.")
+    plan = plan_term(weeks, lpw, midterm_on, midterm_week, midterm_days, assess_weeks, closing_weeks, start_week, start_lesson)
     if midterm_on and not (1 <= midterm_week <= weeks and plan[midterm_week - 1]["kind"] in ("midterm",) or (1 <= midterm_week <= weeks and plan[midterm_week - 1]["break_days"])):
         raise HTTPException(status_code=400, detail="The mid-term break must fall in a teaching week, before the end-term assessment weeks.")
 

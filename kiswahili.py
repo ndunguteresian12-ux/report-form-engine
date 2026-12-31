@@ -18,7 +18,7 @@ Print / Save as PDF=Chapisha / Hifadhi kama PDF|🖨 Print / Save as PDF=🖨 Ch
 End-of-term assessments.=Tathmini za mwisho wa muhula.|CLOSING=KUFUNGA SHULE|Closing of school.=Kufunga shule.|This scheme has no lessons yet.=Maazimio haya bado hayana masomo.
 Click any cell to edit. Scroll sideways to see all columns.=Bofya kisanduku chochote ili kuhariri. Sogeza kando kuona safu zote.
 Edit any field freely — this is your own copy, changes here never affect the master template or other schools.=Hariri sehemu yoyote; hii ni nakala yako na mabadiliko hayaathiri shule nyingine.
-Filled in from the staff records. An administrator can correct them there.=Imejazwa kutoka rekodi za wafanyakazi. Msimamizi anaweza kuirekebisha huko.""".replace("\n", "|").split("|"))
+Filled in from the staff records. An administrator can correct them there.=Imejazwa kutoka rekodi za wafanyakazi. Msimamizi anaweza kuirekebisha huko.|Scheme of Work=Maazimio ya Kazi|TSC Number=Nambari ya TSC|Teacher=Mwalimu|Learning Area:=Eneo la kujifunza:|OPENING=KUFUNGUA SHULE|Opening of school and opener assessment.=Kufungua shule na mtihani wa mwanzo wa muhula.""".replace("\n", "|").split("|"))
 
 _QUOTED = {"'Remove this lesson?'": "'Ondoa somo hili?'", '"Remove lesson"': '"Ondoa somo"', "'Not saved yet'": "'Bado haijahifadhiwa'",
            "'Saved.'": "'Imehifadhiwa.'",

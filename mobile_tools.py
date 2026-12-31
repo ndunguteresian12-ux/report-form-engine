@@ -96,3 +96,13 @@ async def _tools(request, call_next):
 
 def install_mobile_tools(app):
     app.middleware("http")(_tools)
+
+
+def staff_lock(request, school_id, toolbar, head):
+    """Called inside each report page, where the login is certainly known."""
+    user = get_current_session_user(request) or {}
+    if user.get("role") != "staff" or staff_may_print(school_id):
+        return toolbar, head
+    return ("<p><b>View only.</b> Ask your school admin to allow printing.</p>",
+            head + '<style>@media print{body *{display:none!important}}.eh-dl{display:none!important}</style>'
+                   '<script>window.print=function(){alert("Your school admin has not allowed staff printing.")}</script>')

@@ -5939,6 +5939,8 @@ def print_class_roster(school_id: int, grade_name: str, education_level: str, st
         </table>
     """
     toolbar_button, content_html, extra_style_html = render_admin_print_toolbar_and_content(school_id, document_content_html, "class roster", "#059669")
+    from mobile_tools import staff_lock
+    toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
     return f"""
     <!DOCTYPE html>
@@ -6303,6 +6305,8 @@ def print_merit_list(school_id: int, grade_name: str, education_level: str, requ
         </p>
     """
     toolbar_button, content_html, extra_style_html = render_admin_print_toolbar_and_content(school_id, document_content_html, "merit list", "#4f46e5")
+    from mobile_tools import staff_lock
+    toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
     return f"""
     <!DOCTYPE html>
@@ -6537,6 +6541,8 @@ def print_top10_per_stream(school_id: int, grade_name: str, education_level: str
         </table>
     """
     toolbar_button, content_html, extra_style_html = render_admin_print_toolbar_and_content(school_id, document_content_html, "top 10 report", "#4f46e5")
+    from mobile_tools import staff_lock
+    toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
     return f"""
     <!DOCTYPE html>
@@ -6841,6 +6847,8 @@ def print_grade_distribution(school_id: int, grade_name: str, education_level: s
         </div>
     """
     toolbar_button, content_html, extra_style_html = render_admin_print_toolbar_and_content(school_id, document_content_html, "grade distribution report", "#4f46e5")
+    from mobile_tools import staff_lock
+    toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
     return f"""
     <!DOCTYPE html>
@@ -7170,6 +7178,8 @@ def print_subject_analysis(school_id: int, grade_name: str, education_level: str
         <p style="font-size:10px;color:#94a3b8;margin-top:12px;">EE = Exceeding Expectations · ME = Meeting Expectations · AE = Approaching Expectations · BE = Below Expectations. Counts reflect students with at least one score recorded for that subject.</p>
     """
     toolbar_button, content_html, extra_style_html = render_admin_print_toolbar_and_content(school_id, document_content_html, "subject analysis report", "#0d9488")
+    from mobile_tools import staff_lock
+    toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
     return f"""
     <!DOCTYPE html>
@@ -8948,6 +8958,8 @@ def output_batch_class_report_forms(school_id: int, request: Request, grade_name
                 "#0f172a",
                 max_height_px=900,
             )
+            from mobile_tools import staff_lock
+            toolbar_button, extra_style_html = staff_lock(request, school_id, toolbar_button, extra_style_html)
 
             return f"""
             <!DOCTYPE html>
