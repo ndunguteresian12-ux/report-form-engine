@@ -171,7 +171,7 @@ def paystack_form_html(school_id: int, purpose: str, viewer: dict, quotes: dict 
                 {what}
                 <input type="tel" name="phone_number" placeholder="M-Pesa phone number, e.g. 07XXXXXXXX" value="{phone}" required class="w-full p-2.5 border rounded-lg bg-white text-sm">
                 <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition">📲 Pay with M-Pesa (prompt on my phone)</button>
-                <button type="submit" formaction="{base}/checkout" class="w-full bg-sky-700 hover:bg-sky-800 text-white py-2.5 rounded-xl text-sm font-bold transition">💳 Card or other options</button>
+                <button type="submit" formaction="{base}/checkout" formnovalidate class="w-full bg-sky-700 hover:bg-sky-800 text-white py-2.5 rounded-xl text-sm font-bold transition">💳 Card or other options</button>
             </form>
         </div>
     """
@@ -194,7 +194,7 @@ def _error_page(message: str, technical: str = ""):
 
 # ---------------------------------------------------------------- starting a payment
 
-def _prepare(request: Request, school_id: int, purpose: str, phone_number: str, plan, amount):
+def _prepare(request: Request, school_id: int, purpose: str, phone_number: str, plan, amount, need_phone: bool = True):
     """Checks shared by both Paystack buttons. Returns a dict, or a response to send back."""
     if purpose not in ("subscription", "sms_topup", "wallet_topup"):
         raise HTTPException(status_code=400, detail="Unknown payment type.")
@@ -208,9 +208,12 @@ def _prepare(request: Request, school_id: int, purpose: str, phone_number: str, 
     if not paystack_available(school_id):
         raise HTTPException(status_code=403, detail="Paystack payments aren't live yet.")
 
-    msisdn = billing._normalize_msisdn(phone_number)
+    msisdn = billing._normalize_msisdn(phone_number) if phone_number else ""
     if len(msisdn) != 12:
-        raise HTTPException(status_code=400, detail="Enter a valid phone number, e.g. 07XXXXXXXX.")
+        if not need_phone:
+            msisdn = ""
+        else:
+            raise HTTPException(status_code=400, detail="Enter a valid phone number, e.g. 07XXXXXXXX.")
 
     students = rate = None
     if purpose == "subscription":
@@ -306,10 +309,10 @@ async def paystack_mpesa(school_id: int, request: Request, purpose: str = Form(.
 
 
 @router.post("/billing/paystack/{school_id}/checkout")
-async def paystack_checkout(school_id: int, request: Request, purpose: str = Form(...), phone_number: str = Form(...),
+async def paystack_checkout(school_id: int, request: Request, purpose: str = Form(...), phone_number: str = Form(""),
                             plan: str = Form(None), amount: float = Form(None)):
     """Sends the payer to Paystack's hosted page (card, M-Pesa, other enabled channels)."""
-    p = _prepare(request, school_id, purpose, phone_number, plan, amount)
+    p = _prepare(request, school_id, purpose, phone_number, plan, amount, need_phone=False)
     if not isinstance(p, dict):
         return p
     ref = "PSC" + secrets.token_hex(8).upper()
