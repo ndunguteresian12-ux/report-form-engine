@@ -5956,7 +5956,8 @@ def print_class_roster(school_id: int, grade_name: str, education_level: str, st
         </style>
         {extra_style_html}
     </head>
-    <body>
+    <body><a href="/admin/students/mass-register/{school_id}" style="display:inline-block;background:#047857;color:#fff;font-weight:700;padding:8px 14px;border-radius:10px;margin:4px">👥 Mass registration</a>
+
         <div class="no-print" style="text-align:right; margin-bottom:16px;">
             {toolbar_button}
         </div>
@@ -11452,3 +11453,6 @@ app.include_router(operations_router)
 
 from payroll import router as payroll_router
 app.include_router(payroll_router)
+
+from student_bulk import router as student_bulk_router
+app.include_router(student_bulk_router)
