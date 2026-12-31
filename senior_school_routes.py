@@ -246,7 +246,7 @@ def carry_combinations_forward(cur, school_id):
     return added
 
 
-SENIOR_GRADES = ["Grade 10", "Grade 11", "Grade 12"]
+SENIOR_GRADES = ["Grade 10", "Grade 11", "Grade 12", "Form 4"]
 
 
 # ---------------------------------------------------------------------
@@ -604,6 +604,7 @@ def bootstrap_senior_school_schema():
                 (12, 'Grade 10', 'Senior School'),
                 (13, 'Grade 11', 'Senior School'),
                 (14, 'Grade 12', 'Senior School'),
+                (15, 'Form 4', 'Senior School'),  # last 8-4-4 class; not moved by Advance Classes
             ]
             for class_id, grade, level in classes_payload:
                 cur.execute("INSERT INTO classes (id, grade_name, education_level) VALUES (%s, %s, %s) ON CONFLICT (id) DO NOTHING;", (class_id, grade, level))
@@ -731,7 +732,7 @@ def subject_combinations_view(school_id: int, request: Request, grade_name: str 
     grade_tabs = "".join(
         f"""<a href="/timetable/combinations/{school_id}?grade_name={urllib.parse.quote(g)}"
                class="px-3 py-1.5 rounded-lg text-xs font-bold transition {'bg-indigo-700 text-white' if g == grade_name else 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">{g}</a>"""
-        for g in ["Grade 10", "Grade 11", "Grade 12"]
+        for g in SENIOR_GRADES
     )
 
     _total_learners = sum(learner_counts.values())
@@ -883,6 +884,8 @@ async def save_subject_combination(school_id: int, request: Request):
             # them; they're always compulsory=True whenever a
             # combination is saved.
             compulsory_names = AUTO_COMPULSORY_SUBJECTS + [math_variant]
+            if grade_name == "Form 4":  # 8-4-4 has no Community Service Learning
+                compulsory_names = [n for n in compulsory_names if n != "Community Service Learning"]
             cur.execute(
                 "SELECT id FROM learning_areas WHERE education_level = 'Senior School' AND name = ANY(%s);",
                 (compulsory_names,)
