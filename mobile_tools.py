@@ -52,6 +52,17 @@ def staff_may_print(school_id):
         return False
 
 
+# Phones only: dashboard headers scroll away, and their buttons become an even grid.
+DASHBOARD = re.compile(r"^/(admin|staff)/dashboard/")
+_PHONE_DASHBOARD = b"""<style>@media (max-width:640px){
+header.sticky{position:static!important;flex-direction:column!important;align-items:stretch!important;padding:14px 12px!important;gap:12px!important}
+header.sticky>div:last-child{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px!important;width:100%}
+header.sticky>div:last-child>*{margin:0!important;width:100%;box-sizing:border-box;min-height:56px;padding:6px 4px!important;
+  font-size:11px!important;line-height:1.35;text-align:center;border-radius:12px!important;overflow-wrap:anywhere}
+header.sticky>div:last-child>*:not(.hidden):not([hidden]){display:flex!important;align-items:center;justify-content:center}
+body{padding-bottom:90px!important}}</style>"""
+
+
 def add_tools(path, page, role, allowed=False):
     """The page with whatever buttons it is missing."""
     buttons = ""
@@ -61,6 +72,8 @@ def add_tools(path, page, role, allowed=False):
     if DOCUMENTS.search(path) and not view_only:
         buttons += _DOWNLOAD
     extra = (_BAR.replace("__BUTTONS__", buttons).encode() if buttons else b"") + (_HIDE_FOR_STAFF if role == "staff" else b"") + (_VIEW_ONLY if view_only else b"")
+    if DASHBOARD.search(path):
+        extra += _PHONE_DASHBOARD
     at = page.rfind(b"</body>")
     return page if not extra or at < 0 else page[:at] + extra + page[at:]
 
