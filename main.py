@@ -8026,6 +8026,7 @@ def educators_bulk_entry_grid(
             }}
         </script>
     {marks_draft_js()}
+    {offline_link(school_id)}
     </body>
     </html>
     """
@@ -11457,3 +11458,11 @@ app.include_router(payroll_router)
 
 from student_bulk import router as student_bulk_router
 app.include_router(student_bulk_router)
+
+# Offline marks entry (see offline_routes.py). Off unless OFFLINE_MODE_SCHOOLS is set.
+from offline_routes import router as offline_router, offline_link
+app.include_router(offline_router)
+
+# Lighter pages (see light_pages.py). Off unless LIGHT_PAGES=on. Keep at the very end.
+from light_pages import install_light_pages
+install_light_pages(app)

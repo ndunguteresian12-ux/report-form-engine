@@ -1,0 +1,4 @@
+@import "tailwindcss" source(none);
+@source "./*.py";
+/* Class names the Python builds from a colour variable, which scanning cannot see. */
+@source inline("{bg,border,text}-{slate,gray,red,rose,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,indigo,violet,purple,fuchsia,pink}-{50,200,700,800,900}");
