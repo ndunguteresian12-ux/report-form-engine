@@ -293,7 +293,7 @@ HELP_WIDGET_HTML = r"""
     var HELP_CONTENT = {
         "/admin/dashboard": {
             title: "Admin Dashboard",
-            body: "This is your school's main control center. Use the header buttons to reach Finance, Timetable, Schemes of Work, and Class Teachers. The checklist (if shown) highlights anything still worth setting up."
+            body: "This is your school's main control center. Quick buttons are in the header; everything else is under ☰ Menu at the top right. The checklist (if shown) highlights anything still worth setting up."
         },
         "/staff/dashboard": {
             title: "Staff Portal",
@@ -3108,41 +3108,9 @@ def administrative_dashboard(school_id: int, request: Request, logo_storage: str
     <body class="bg-[#F7F8FB] text-slate-800 antialiased min-h-full flex flex-col relative">
         {TOAST_CONTAINER_HTML}
 
-        <header class="bg-indigo-950 px-4 sm:px-8 py-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sticky top-0 z-40 shadow-md">
-            <div class="flex items-center space-x-4">
-                {logo_html}
-                <div>
-                    <h1 class="text-base font-bold text-white tracking-tight">{esc(school['name'])}</h1>
-                    <p class="text-xs text-indigo-300">{esc(school['physical_address'])} • {esc(school['sub_county'])} Sub-County</p>
-                    {f'<p class="text-[11px] text-amber-300 font-bold mt-0.5">Welcome, {esc(admin_name.split(" ")[0])}</p>' if admin_name else ''}
-                </div>
-            </div>
-            <div class="flex items-center flex-wrap gap-2 text-xs font-semibold">
-                <a href="/billing/subscription/{school_id}" title="Manage your Elimu Hub subscription" class="{('bg-gradient-to-r from-emerald-500 to-emerald-600' if school.get('subscription_expires_at') and school['subscription_expires_at'] > datetime.now() else 'bg-gradient-to-r from-rose-500 to-rose-600') if BILLING_ENFORCED else 'bg-gradient-to-r from-slate-500 to-slate-600'} text-white px-3 py-2 rounded-xl shadow-xs hover:brightness-110 transition">{(('✅ Active until ' + school['subscription_expires_at'].strftime('%d %b %Y')) if school.get('subscription_expires_at') and school['subscription_expires_at'] > datetime.now() else '⚠️ No active subscription') if BILLING_ENFORCED else '💳 Subscriptions launching soon'} <span class="opacity-80 font-bold">• Manage ›</span></a>
-                <span class="bg-gradient-to-r from-violet-500 to-violet-600 text-white px-3 py-2 rounded-xl shadow-xs">{st['active_term']} • {st['active_cycle']}</span>
-                <a href="/admin/school-settings/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">⚙️ School Settings</a>
-                <a href="/admin/notifications/custom/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📢 Send Notification</a>
-                <a href="/admin/sms-wallet/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💬 SMS Credit</a>
-                <a href="/admin/newsletter/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📰 Newsletter</a>
-                <a href="/admin/students/mass-register/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">👥 Mass Registration</a>
-                <a href="/payroll/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💰 Payroll</a>
-                <a href="/operations/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🏫 Operations</a>
-                <a href="/admin/bursars/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">💼 Bursar</a>
-                <a href="/timetable/dashboard/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📅 Timetable</a>
-                <a href="/admin/reports/marks-supervision/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🔍 Marks Supervision</a>
-                <a href="/admin/audit-log/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📋 Activity Log</a>
-                <a href="/admin/school/profile/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🏫 School Profile</a>
-                <a href="/finance/dashboard/{school_id}" class="bg-amber-400 hover:bg-amber-300 text-indigo-950 px-3 py-2 rounded-xl transition font-bold">💰 Finance</a>
-                <a href="/admin/class-teachers/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🧑‍🏫 Class Teachers</a>
-                <a href="/admin/class-rosters/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📋 Class Rosters</a>
-                <a href="/admin/graduated-students/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">🎓 Graduated Students</a>
-                <a href="/admin/grading-system/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📊 Grading System</a>
-                <a href="/refer" class="bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold px-3 py-2 rounded-xl transition">🎁 Refer a School &amp; Earn</a>
-                <a href="/schemes/manage/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">📘 Schemes of Work</a>
-                <a href="/staff/profile/{school_id}" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">👤 My Profile</a>
-                <a href="/logout" class="bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3 py-2 rounded-xl transition">Log Out</a>
-            </div>
-        </header>
+        {dashboard_header(school_id, school, logo_html, admin_name, st['active_term'], st['active_cycle'],
+            (('✅ Active to ' + school['subscription_expires_at'].strftime('%d %b %y')) if school.get('subscription_expires_at') and school['subscription_expires_at'] > datetime.now() else '⚠️ Subscribe now') if BILLING_ENFORCED else '💳 Subscription',
+            ('paid' if school.get('subscription_expires_at') and school['subscription_expires_at'] > datetime.now() else 'due') if BILLING_ENFORCED else '')}
 
         {"<div class='bg-amber-50 border-b border-amber-200 text-amber-800 text-xs px-8 py-2.5 text-center font-semibold'>⚠️ That logo was saved to temporary server storage, not cloud storage — it will likely disappear the next time the server restarts. Check that SUPABASE_URL and a Supabase secret/service key (SUPABASE_KEY, SUPABASE_SECRET_KEY, or SUPABASE_SERVICE_ROLE_KEY) are set correctly on Render, and that a public 'logos' bucket exists in Supabase, then re-upload.</div>" if logo_storage == "local" else ""}
         {toast_trigger("Student registered successfully!") if student_added else ""}
@@ -7626,6 +7594,7 @@ def educators_bulk_entry_grid(
     cycle_name: str = None,  # ignored — always overridden by school_settings.active_cycle below; kept only so old links with ?cycle_name=... in the URL don't error out
     saved: int = None,
     skipped: int = None,
+    conflicts: str = "",
     edit_term: str = None,
     edit_year: str = None,  # accepted as str, not int — a redirect can legitimately send edit_year= (empty string) when not editing a past cycle, and FastAPI's automatic int coercion rejects an empty string with a 422 before this function body ever runs. Parsed manually below instead.
     edit_cycle: str = None,
@@ -7754,6 +7723,7 @@ def educators_bulk_entry_grid(
 
             score_map = {}
             paper_map = {}
+            raw_map = {}
             paper1_max, paper2_max = 30, 50
             if selected_area_id and is_paper_mode:
                 cur.execute("""
@@ -7763,6 +7733,9 @@ def educators_bulk_entry_grid(
                 rows = cur.fetchall()
                 for r in rows:
                     paper_map[r['student_id']] = r
+                cur.execute("SELECT student_id, raw_score FROM student_scores WHERE learning_area_id = %s AND cycle_name = %s AND term = %s AND year = %s;",
+                            (selected_area_id, cycle_name, active_term, active_year))
+                raw_map = {r['student_id']: r['raw_score'] for r in cur.fetchall()}
                 # Reuse whichever "out of" is most common among this
                 # subject/cycle's existing rows — not just the first one
                 # found, for the same reason as the single-subject "out
@@ -7830,6 +7803,7 @@ def educators_bulk_entry_grid(
                 <input type="number" inputmode="decimal" step="0.01" min="0" name="paper1_{s['id']}" value="{p1_val}" class="border-2 p-2 rounded-xl w-16 focus:border-emerald-600 font-bold text-center text-sm" placeholder="P1"{lock_attr}>
                 <span class="text-slate-300 text-xs">/</span>
                 <input type="number" inputmode="decimal" step="0.01" min="0" name="paper2_{s['id']}" value="{p2_val}" class="border-2 p-2 rounded-xl w-16 focus:border-emerald-600 font-bold text-center text-sm" placeholder="P2"{lock_attr}>
+                {marks_guard.hidden(f"was_paper1_{s['id']}", p1_val)}{marks_guard.hidden(f"was_paper2_{s['id']}", p2_val)}{marks_guard.hidden(f"was_raw_{s['id']}", raw_map.get(s['id']))}
             </div>
             """
         else:
@@ -7846,6 +7820,7 @@ def educators_bulk_entry_grid(
             else:
                 existing_val = ""
             input_html = f'<input type="number" inputmode="decimal" step="0.01" min="0" max="{shared_out_of:.0f}" name="score_{s["id"]}" value="{existing_val}" class="border-2 p-2.5 rounded-xl w-24 shrink-0 focus:border-emerald-600 font-bold text-center text-base" placeholder="-"{lock_attr}>'
+            input_html += marks_guard.hidden(f"was_score_{s['id']}", existing_val) + marks_guard.hidden(f"was_raw_{s['id']}", existing['raw_score'] if existing else None)
 
         student_rows += f"""
         <div class="student-row flex items-center justify-between gap-3 p-3.5 border-b last:border-0" data-search="{esc(search_key)}" data-student-id="{s['id']}" data-name="{esc(full_student_name(s))}">
@@ -7969,6 +7944,8 @@ def educators_bulk_entry_grid(
             🔒 Marks entry for this Assessment Phase closed on {deadline.strftime('%d %b %Y, %H:%M')}. Ask your admin to enter or correct marks, or extend the deadline under School Settings.
         </div>''' if deadline_passed else ''}
 
+        {marks_guard.conflict_banner(conflicts, students, full_student_name)}
+
         {marks_tools_panel_html}
 
         {lock_script(school_id, get_current_session_user(request))}
@@ -7986,6 +7963,7 @@ def educators_bulk_entry_grid(
             {f'''<div class="p-3.5 bg-indigo-50 border-b border-indigo-100 flex flex-wrap items-center gap-3 text-xs">
                 <span class="font-bold text-indigo-800">📄 {esc(selected_subject_name)} is assessed as two papers —</span>
                 <label class="flex items-center gap-1.5 font-semibold text-indigo-700">Paper 1 out of
+                    {marks_guard.hidden("was_paper1_max", f"{paper1_max:.0f}")}{marks_guard.hidden("was_paper2_max", f"{paper2_max:.0f}")}
                     <input type="number" name="paper1_max" value="{paper1_max:.0f}" min="1" class="border-2 border-indigo-200 p-1.5 rounded-lg w-16 text-center font-bold">
                 </label>
                 <label class="flex items-center gap-1.5 font-semibold text-indigo-700">Paper 2 out of
@@ -7994,6 +7972,7 @@ def educators_bulk_entry_grid(
                 <span class="text-indigo-400 italic">The two papers are combined into one percentage automatically on save.</span>
             </div>''' if is_paper_mode else f'''<div class="p-3.5 bg-indigo-50 border-b border-indigo-100 flex flex-wrap items-center gap-3 text-xs">
                 <label class="flex items-center gap-1.5 font-semibold text-indigo-700">This exam is out of
+                    {marks_guard.hidden("was_out_of", f"{shared_out_of:.0f}")}
                     <input type="number" name="out_of" value="{shared_out_of:.0f}" min="1" onchange="document.querySelectorAll('input[name^=score_]').forEach(el => el.max = this.value)" class="border-2 border-indigo-200 p-1.5 rounded-lg w-20 text-center font-bold">
                 </label>
                 <span class="text-indigo-400 italic">Enter each learner's raw marks below — converted to a percentage automatically on save. Leave as 100 if you're entering a percentage directly, exactly as before.</span>
@@ -8120,6 +8099,7 @@ async function marksToolDelete(btn) {
         if (!resp.ok || !data.ok) { alert(data.detail || 'Could not delete this mark. Please refresh and try again.'); btn.disabled = false; return; }
         marksToolUnlock(row);
         row.querySelectorAll('input[type=number]').forEach(function(i) { i.value = ''; });
+        row.querySelectorAll('input[type=hidden]').forEach(function(i) { i.value = ''; });
         row.querySelectorAll('[data-mark-action]').forEach(function(b) { b.remove(); });
     } catch (e) {
         alert('Network problem — nothing was deleted. Please try again.');
@@ -9212,6 +9192,7 @@ def school_settings_page(school_id: int, request: Request):
     <body class="bg-[#F7F9F8] min-h-screen p-4 sm:p-8">
         <div class="max-w-xl mx-auto space-y-4">
             <a href="/admin/dashboard/{school_id}" class="text-slate-500 hover:text-slate-700 text-xs font-bold inline-block">← Back to Dashboard</a>
+            {setup_links(school_id)}
 
             <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
                 <h2 class="text-lg font-black text-slate-800 mb-1">⚙️ School Settings</h2>
@@ -10663,6 +10644,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
     is_paper_mode = form_data.get("is_paper_mode") == "1"
     skipped_entries = 0
     locked, locked_count = marks_locked(school_id, viewer), 0
+    conflicts, written = [], 0
 
     if is_paper_mode:
         try:
@@ -10689,10 +10671,17 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
 
         with get_db_connection() as conn:
             with conn.cursor() as cur:
+                marks_guard.lock_sheet(cur, school_id, learning_area_id)
                 for sid, marks in student_papers.items():
                     p1, p2 = marks.get("paper1"), marks.get("paper2")
                     if p1 is None and p2 is None:
                         continue  # nothing entered for this student this session
+
+                    verdict = marks_guard.check_paper(cur, form_data, (sid, learning_area_id, cycle_name, active_term, active_year), p1, p2, paper1_max, paper2_max)
+                    if verdict == "conflict":
+                        conflicts.append(f"{sid}:{'' if p1 is None else f'{p1:g}'}-{'' if p2 is None else f'{p2:g}'}")
+                    if verdict != "write":
+                        continue
 
                     if p1 is not None and not (0 <= p1 <= paper1_max):
                         skipped_entries += 1
@@ -10761,12 +10750,13 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
                             INSERT INTO student_scores (student_id, learning_area_id, cycle_name, raw_score, term, year)
                             VALUES (%s, %s, %s, %s, %s, %s);
                         """, (sid, learning_area_id, cycle_name, percentage, active_term, active_year))
+                    written += 1
                 conn.commit()
 
         if skipped_entries:
             logger.warning(f"Bulk paper-score save for school {school_id} skipped {skipped_entries} invalid/mismatched entries.")
 
-        saved_count = len([1 for m in student_papers.values() if m.get("paper1") is not None or m.get("paper2") is not None]) - skipped_entries - locked_count
+        saved_count = written
 
         redirect_params = urllib.parse.urlencode({
             "grade_name": form_data.get("grade_name", ""),
@@ -10776,6 +10766,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
             "cycle_name": cycle_name,
             "saved": saved_count,
             "skipped": skipped_entries,
+            "conflicts": ",".join(conflicts[:60]),
             # Keeps the admin on the same past-cycle view after saving,
             # instead of silently bouncing them back to the current
             # active phase — only ever set when the override above
@@ -10796,6 +10787,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
+            marks_guard.lock_sheet(cur, school_id, learning_area_id)
             for key, val in form_data.items():
                 if not (key.startswith("score_") and str(val).strip() != ""):
                     continue
@@ -10825,6 +10817,11 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
 
                 cur.execute("SELECT id FROM students WHERE id = %s AND school_id = %s;", (target_student_id, school_id))
                 if cur.fetchone():
+                    verdict = marks_guard.check_single(cur, form_data, (target_student_id, learning_area_id, cycle_name, active_term, active_year), entered_marks, out_of, raw_score)
+                    if verdict == "conflict":
+                        conflicts.append(f"{target_student_id}:{entered_marks:g}")
+                    if verdict != "write":
+                        continue
                     cur.execute("""
                         SELECT id FROM student_scores
                         WHERE student_id = %s AND learning_area_id = %s AND cycle_name = %s AND term = %s AND year = %s;
@@ -10842,6 +10839,8 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
                             INSERT INTO student_scores (student_id, learning_area_id, cycle_name, raw_score, entered_marks, entered_out_of, term, year)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
                         """, (target_student_id, learning_area_id, cycle_name, raw_score, entered_marks, out_of, active_term, active_year))
+                    if not (existing_row and locked):
+                        written += 1
                 else:
                     skipped_entries += 1
             conn.commit()
@@ -10849,10 +10848,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
     if skipped_entries:
         logger.warning(f"Bulk score save for school {school_id} skipped {skipped_entries} invalid/mismatched entries.")
 
-    saved_count = sum(
-        1 for key, val in form_data.items()
-        if key.startswith("score_") and str(val).strip() != ""
-    ) - skipped_entries - locked_count
+    saved_count = written
 
     if saved_count > 0:
         with get_db_connection() as conn:
@@ -10868,6 +10864,7 @@ async def batch_save_class_marks_matrix(school_id: int, request: Request):
         "cycle_name": cycle_name,
         "saved": saved_count,
         "skipped": skipped_entries,
+        "conflicts": ",".join(conflicts[:60]),
         "edit_term": form_data.get("edit_term", "") if is_editing_past_cycle else "",
         "edit_year": form_data.get("edit_year", "") if is_editing_past_cycle else "",
         "edit_cycle": form_data.get("edit_cycle", "") if is_editing_past_cycle else "",
@@ -11462,6 +11459,10 @@ app.include_router(student_bulk_router)
 # Offline marks entry (see offline_routes.py). Off unless OFFLINE_MODE_SCHOOLS is set.
 from offline_routes import router as offline_router, offline_link
 app.include_router(offline_router)
+
+# Used by pages above (imported here, before any request is served).
+import marks_guard
+from dashboard_nav import dashboard_header, setup_links
 
 # Lighter pages (see light_pages.py). Off unless LIGHT_PAGES=on. Keep at the very end.
 from light_pages import install_light_pages
