@@ -25,6 +25,9 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi import FastAPI, HTTPException, Request, Form, File, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -617,7 +620,24 @@ def kenya_now() -> datetime:
     return datetime.utcnow() + timedelta(hours=3)
 
 
-def _branded_error_page(status_code: int, message: str) -> HTMLResponse:
+def _error_actions(status_code: int, request: Request = None) -> str:
+    """Buttons for the error page: back to where they were first; log in only if logged out."""
+    main_style = "bg-indigo-800 hover:bg-indigo-900 text-white font-bold py-2.5 px-6 rounded-xl text-sm transition inline-block"
+    link_style = "block mt-3 text-xs font-bold text-slate-500 hover:underline"
+    try:
+        user = get_current_session_user(request) if request else None
+    except Exception:  # the database may be the thing that failed
+        user = None
+    if status_code == 401 or (status_code != 404 and request and not request.cookies):
+        return f'<a href="/login" class="{main_style}">Log in</a>'
+    back = (f'<button type="button" class="{main_style}" onclick="history.length>1?history.back():location.assign(\'/\')">'
+            '← Go back to the page</button>')
+    if user and user["role"] in ("staff", "admin", "admin_pro") and user["school_id"]:
+        return back + f'<a class="{link_style}" href="{get_dashboard_url(request, user["school_id"])}">Go to my dashboard</a>'
+    return back + f'<a class="{link_style}" href="/">Home</a>'
+
+
+def _branded_error_page(status_code: int, message: str, request: Request = None) -> HTMLResponse:
     return HTMLResponse(status_code=status_code, content=f"""
     <!DOCTYPE html>
     <html>
@@ -634,7 +654,7 @@ def _branded_error_page(status_code: int, message: str) -> HTMLResponse:
             <img src="{ELIMU_HUB_ICON_DATA_URI}" class="w-14 h-14 mx-auto mb-4 rounded-2xl" alt="">
             <p class="text-5xl font-black text-slate-200 mb-2">{status_code}</p>
             <p class="text-sm text-slate-600 mb-6">{esc(message)}</p>
-            <a href="/login" class="bg-indigo-800 hover:bg-indigo-900 text-white font-bold py-2.5 px-6 rounded-xl text-sm transition inline-block">Back to Login</a>
+            {_error_actions(status_code, request)}
         </div>
     </body>
     </html>
@@ -643,8 +663,23 @@ def _branded_error_page(status_code: int, message: str) -> HTMLResponse:
 @app.exception_handler(HTTPException)
 async def branded_http_exception_handler(request: Request, exc: HTTPException):
     if exc.status_code == 404:
-        return _branded_error_page(404, "That page doesn't exist, or the link may be out of date.")
-    return _branded_error_page(exc.status_code, str(exc.detail))
+        return _branded_error_page(404, "That page doesn't exist, or the link may be out of date.", request)
+    return _branded_error_page(exc.status_code, str(exc.detail), request)
+
+@app.exception_handler(StarletteHTTPException)
+async def branded_routing_error_handler(request: Request, exc: StarletteHTTPException):
+    """Unknown addresses raise this type, which the handler above does not catch."""
+    if "text/html" not in request.headers.get("accept", ""):
+        return await http_exception_handler(request, exc)
+    return await branded_http_exception_handler(request, exc)
+
+@app.exception_handler(RequestValidationError)
+async def branded_validation_handler(request: Request, exc: RequestValidationError):
+    """A form with a missing or wrong value: a readable page instead of raw code."""
+    if "text/html" not in request.headers.get("accept", ""):
+        return await request_validation_exception_handler(request, exc)
+    fields = sorted({str(e["loc"][-1]).replace("_", " ") for e in exc.errors() if e.get("loc")})
+    return _branded_error_page(422, "Please check what you entered" + (": " + ", ".join(fields) if fields else "") + ".", request)
 
 @app.exception_handler(Exception)
 async def branded_unhandled_exception_handler(request: Request, exc: Exception):
@@ -652,7 +687,7 @@ async def branded_unhandled_exception_handler(request: Request, exc: Exception):
     # never show a raw stack trace to the browser — that's both unfriendly
     # and a minor information-leak risk.
     logger.error(f"Unhandled exception on {request.url.path}: {exc}", exc_info=True)
-    return _branded_error_page(500, "Something went wrong on our end. The team behind Elimu Hub has been notified — please try again shortly.")
+    return _branded_error_page(500, "Something went wrong on our end. The team behind Elimu Hub has been notified — please try again shortly.", request)
 
 # --- Configuration Constants ---
 ALLOWED_LOGO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}

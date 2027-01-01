@@ -170,7 +170,7 @@ def apply_referral(school_id, school_name, code, admin_email, admin_phone):
 
 def _portal_user(request):
     user = get_current_session_user(request)
-    if not user or user.get("role") not in ("staff", "admin"):
+    if not user or user.get("role") not in ("staff", "admin", "admin_pro"):
         return None
     # The session only carries id, role and school: read the rest from the account.
     with get_db_connection() as conn:
@@ -184,7 +184,10 @@ def _portal_user(request):
 def refer_page(request: Request, msg: str = ""):
     user = _portal_user(request)
     if not user:
-        return RedirectResponse("/", status_code=303)
+        if not get_current_session_user(request):
+            return RedirectResponse("/login", status_code=303)
+        return _page("Refer a School & Earn", '<section><p>Referral codes are for school accounts. Log in as a school '
+                     'head, administrator or teacher to get one.</p><p><a href="javascript:history.back()">Go back</a></p></section>')
     with get_db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             _ensure(cur)
