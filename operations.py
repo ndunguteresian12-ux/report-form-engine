@@ -207,6 +207,11 @@ def module_page(school_id: int, module: str, request: Request, msg: str = ""):
             conn.commit()
         money = (f'<details class="no-print"><summary>Late fine: KES {rate:,.0f} a day</summary><form method="post" action="{base}/fine">'
                  f'<label>KES per day late (0 = no fines)<input name="rate" type="number" min="0" max="1000" value="{rate:.0f}"></label><button>Save</button></form></details>')
+    if module == "library":
+        money = f'<p><a class="btn" href="{base}/desk">📚 Library desk: scan, copies, stocktake, labels</a></p>' + money
+    elif module == "inventory":
+        money = (f'<p><a class="btn" href="/operations/{school_id}/inventory/stores">📦 Deliveries, maintenance, reorder list</a> '
+                 f'<a class="btn" href="/operations/{school_id}/inventory/requests">Requisitions</a></p>')
     body = f"""<p><b>{esc(msg)}</b></p>{stats}{money}
 <details open><summary>{verb}</summary><form method="post" action="{base}/assign"><label>{thing}<select name="item_id" required>{options}</select></label>{who}{extra}
 <label>{NOTE[module]}<input name="note" maxlength="120"></label><button>{verb}</button></form></details>

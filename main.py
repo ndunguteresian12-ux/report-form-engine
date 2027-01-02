@@ -5348,6 +5348,7 @@ def staff_dashboard(school_id: int, request: Request, user_id: int = None, stude
             {dashboard_deadline_html}
             <div class="flex items-center justify-between mb-4">
                 <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">🏫 Your Classroom Cohorts</h2>
+            {stores_link(school_id)}
                 {f'<a href="/admin/student/new/{school_id}" class="bg-indigo-900 hover:bg-indigo-800 text-white text-xs px-3.5 py-2 rounded-xl font-semibold transition shadow-xs">+ Register New Student</a>' if can_register_students else ''}
             </div>
             <div id="classes" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
@@ -11505,6 +11506,10 @@ from help_guide import router as help_router
 app.include_router(help_router)
 from staging import check_staging
 check_staging()
+
+# Library desk and stores (see stores_library.py).
+from stores_library import router as stores_router, stores_link
+app.include_router(stores_router)
 
 # Download / Send PDF buttons on teachers' documents (see doc_export.py).
 from doc_export import install_doc_export
