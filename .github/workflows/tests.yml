@@ -1,0 +1,22 @@
+name: Tests
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: test}
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt -r requirements-test.txt
+      - run: python -m pytest -q tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/test?sslmode=disable

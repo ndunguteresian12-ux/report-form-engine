@@ -9,7 +9,7 @@ from shared import get_db_connection, get_password_hash, get_current_session_use
 
 router = APIRouter()
 # The ONLY places a bursar may go. Anything new is closed to them unless added here.
-ALLOWED = re.compile(r"^/(payroll/|finance/|api/v1/finance/|billing/|api/v1/billing/|api/v1/auth/|login|logout|static/|forgot-password|reset-password|sw\.js|manifest|favicon|$)")
+ALLOWED = re.compile(r"^/(payroll/|finance/|api/v1/finance/|billing/|api/v1/billing/|api/v1/auth/|login|logout|static/|forgot-password|help$|reset-password|sw\.js|manifest|favicon|$)")
 
 
 async def _guard(request, call_next):

@@ -384,6 +384,7 @@ HELP_WIDGET_HTML = r"""
     var bodyEl = document.getElementById('elimu-help-body');
     if (bodyEl) {
         bodyEl.innerHTML = '<h3 style="margin:0 0 8px;font-size:14px;color:#1e293b;">' + match.title + '</h3><p style="margin:0;">' + match.body + '</p>';
+        bodyEl.innerHTML += '<p style="margin:12px 0 0"><a href="/help?page=' + encodeURIComponent(path) + '" style="color:#4338ca;font-weight:bold">📖 Step-by-step guide →</a></p>';
     }
 })();
 </script>
@@ -11498,6 +11499,12 @@ app.include_router(offline_router)
 # Used by pages above (imported here, before any request is served).
 import marks_guard
 from dashboard_nav import dashboard_header, setup_links
+
+# Step-by-step guide at /help; staging safety catch.
+from help_guide import router as help_router
+app.include_router(help_router)
+from staging import check_staging
+check_staging()
 
 # Lighter pages (see light_pages.py). Off unless LIGHT_PAGES=on. Keep at the very end.
 from light_pages import install_light_pages
