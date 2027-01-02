@@ -11506,6 +11506,10 @@ app.include_router(help_router)
 from staging import check_staging
 check_staging()
 
+# Download / Send PDF buttons on teachers' documents (see doc_export.py).
+from doc_export import install_doc_export
+install_doc_export(app)
+
 # Lighter pages (see light_pages.py). Off unless LIGHT_PAGES=on. Keep at the very end.
 from light_pages import install_light_pages
 install_light_pages(app)

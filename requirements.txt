@@ -15,3 +15,5 @@ markupsafe
 requests
 pdfplumber
 cryptography
+
+reportlab==5.2.0

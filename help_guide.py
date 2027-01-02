@@ -55,6 +55,12 @@ TOPICS = [
   "Type the marks. They stay on your phone.",
   "When network returns, press <b>Send marks</b> and check for any that need attention.",
  ], "Available only if your school has offline entry switched on. Do not clear browser data before sending."),
+ ("documents", TEACH, "Download, send or print your documents", ["/schemes"], [
+  "Open a scheme of work, lesson plan, record of work or lesson note.",
+  "Press <b>Download PDF</b> to keep a copy on your phone.",
+  "Press <b>Send</b> to share it by WhatsApp, email or another app.",
+  "Press <b>Print</b> if your phone or computer is connected to a printer.",
+ ], "Save your changes before downloading, or they will not be in the PDF."),
  ("permissions", HEAD, "Decide who can change saved marks", ["/admin/marks-permissions"], [
   "Open <b>☰ Menu → School Settings → Marks Permissions</b>.",
   "Choose who may change saved marks and whether staff may print reports, then press <b>Save</b>.",
